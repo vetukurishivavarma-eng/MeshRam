@@ -1,0 +1,48 @@
+MeshRAM v2 | Two trusted laptops in different homes
+
+Send your friend the ORIGINAL unopened ZIP. Each person extracts it in a private
+folder. Never send a folder after setup or share a screen containing secrets.
+Use Python 3.12 and a non-admin account with no sensitive files. Only pair with
+someone you would trust to run native code. Use synthetic prompts for testing.
+
+SETUP ONCE
+Windows: open Start-Windows.cmd with the Python 3.12 launcher installed.
+Linux or macOS: in the extracted folder run python3.12 Start.py.
+You select 2 (coordinator). Your friend selects 1 (worker).
+Type YES to download dependencies and llama.cpp. Only the coordinator gets
+the 0.5B model. Finish both installations before creating your room.
+
+CONNECT
+1. Reopen the launcher. You select 3 (Create room). Friend selects 4 (Join
+   room) and chooses a RAM budget. Start at 1 GiB. Keep both terminals open.
+2. At the server prompt both press Enter for private copy/paste. If you have
+   a trusted room server, both can enter its HTTPS origin instead. Only the
+   creator needs its admin key. A room server is optional and none is bundled.
+3. On different networks, both can type GOOGLE to try direct WebRTC with
+   Google's STUN service. It learns your public IP address. Or enter your
+   trusted STUN hostname:port. Blank uses only local interface addresses.
+   If you have ice.json, the launcher uses that private file instead.
+4. Confirm with YES. Share the entire MR2. invitation through a private
+   message. Your friend pastes it. Read your session ID over a separate,
+   trusted voice call. Friend types MATCH only if all characters agree.
+5. In copy/paste mode your friend sends the entire Private reply line's value
+   back privately. Paste that value. A room server delivers this automatically.
+   Check your friend's session ID by voice, then type MATCH. If either ID
+   differs, stop. Invitations expire after five minutes. Use fresh ones.
+6. Wait for Connected direct or Connected relay. You open http://127.0.0.1:7860.
+   Give your friend the displayed pairing code and coordinator fingerprint
+   over the call. Friend enters them. Verify their worker fingerprint by voice
+   against your dashboard before clicking Approve. Friend can view and stop
+   contributions at http://127.0.0.1:7870.
+7. Deploy the 0.5B model with context 512. Try a short prompt. Initial loading
+   can transfer hundreds of MB. The session ends after 60 minutes or 1 GiB
+   of combined forwarded payload. Protocol overhead and downloads are extra.
+8. Undeploy and remove the worker, then both press Ctrl+C. Start fresh each
+   session. Keep the terminal private. This version uses temporary app state.
+
+IF IT DOESN'T CONNECT
+Check your clocks and that you both selected the same method. A mobile carrier
+or restrictive router can block direct connections. A signaling server does
+not fix that. Configure a trusted authenticated TURN server in ice.json on
+each laptop as explained in PRIVATE-ALPHA.md. Never forward laptop ports.
+For room server instructions see ROOMS.md.

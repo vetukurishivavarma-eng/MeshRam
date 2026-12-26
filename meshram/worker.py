@@ -180,7 +180,7 @@ class Worker:
             (host, info), = list(found.items())[:1]
             port = info["port"]
             print(f"Found coordinator '{info.get('name')}' at {host}:{port} (beacon fp {info.get('fp')})")
-        code = self.pair_code or input("Pairing code shown on the coordinator dashboard: ").strip()
+        code = self.pair_code or (await asyncio.to_thread(input, "Pairing code shown on the coordinator dashboard: ")).strip()
         await self.pair(host, port, code)
 
     # ---------- main loop ----------

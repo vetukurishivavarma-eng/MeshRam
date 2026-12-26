@@ -123,8 +123,10 @@ class Bridge:
         channel.on("close", task.cancel)
 
 
-async def run(a):
+async def run(a, signal=None, ready=None):
     servers = []
+    if getattr(a, "stun", None):
+        servers.append(RTCIceServer(urls=a.stun))
     if a.ice:
         path = Path(a.ice)
         if os.name == "posix" and path.stat().st_mode & 0o077:
@@ -157,15 +159,26 @@ async def run(a):
         if "a=candidate:" not in desc.sdp:
             raise RuntimeError("no ICE candidates")
         data = json.dumps(dict(type=desc.type, sdp=desc.sdp, created=time.time(), reply_to=reply_to)).encode()
-        with open(a.out, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as f:
-            f.write(data)
-        print("My session SHA256", digest(data), flush=True)
+        if signal:
+            print("Read this session ID to your friend by voice:", digest(data)[:32], flush=True)
+            await signal.publish(data)
+        else:
+            with open(a.out, "xb", opener=lambda p, f: os.open(p, f, 0o600)) as f:
+                f.write(data)
+            print("My session SHA256", digest(data), flush=True)
         return digest(data)
 
     async def accept(reply_to):
-        expected = await asyncio.to_thread(input, "Confirm trusted peer by entering their independently verified SHA256: ")
-        with open(a.incoming, "rb") as f:
-            data = f.read(65537)
+        if signal:
+            data = await signal.receive()
+            expected = digest(data)
+            print("Other session ID:", expected[:32], flush=True)
+            if await asyncio.to_thread(input, "Does this match the ID read by your friend? Type MATCH: ") != "MATCH":
+                raise ValueError("Session rejected")
+        else:
+            expected = await asyncio.to_thread(input, "Confirm trusted peer by entering their independently verified SHA256: ")
+            with open(a.incoming, "rb") as f:
+                data = f.read(65537)
         desc = approve(data, expected.strip().lower(), "answer" if offer else "offer", reply_to)
         await pc.setRemoteDescription(desc)
         return digest(data)
@@ -186,6 +199,8 @@ async def run(a):
         path = "relay" if any("relay" in (p.local_candidate.type, p.remote_candidate.type) for p in pairs) else "direct"
         async with await asyncio.start_server(bridge.local, LOCAL, 50052 if offer else 17861):
             print("Connected", path, flush=True)
+            if ready:
+                ready.set()
             async with asyncio.timeout(a.minutes * 60):
                 while not bridge.done.is_set():
                     try:
