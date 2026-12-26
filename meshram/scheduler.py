@@ -17,7 +17,8 @@ def node_cost(model, a, b, ctx, ubatch, last):
     if last:  # output head + logits buffer live on the last device
         weights += model["output_bytes"]
         compute += model["n_vocab"] * ubatch * 4
-    return int((weights + kv + compute) * MARGIN), {"weights": weights, "kv": kv, "compute": compute}
+    # Charge process overhead (including thread stacks) within the owner cap.
+    return 192 * 2**20 + int((weights + kv + compute) * MARGIN), {"weights": weights, "kv": kv, "compute": compute}
 
 
 def tensor_split(counts):
@@ -96,6 +97,13 @@ def plan(model, nodes, ctx=2048, ubatch=256, strategy="min-nodes", head="host"):
         res["reason"] = "no online nodes with RAM contribution available"
         return res
     by_budget = sorted(nodes, key=lambda n: n["budget"], reverse=True)
+    if strategy == "min-nodes" and full_single <= best_single:
+        # Among single-node fits prefer the cheapest measured upload plus token hops.
+        def seconds(n):
+            speed = n.get("mbit_s") or 0
+            return (full_single * 8 / (speed * 1e6) + (n.get("rtt_ms") or 0) * .1
+                    if speed and n["budget"] >= full_single else float("inf"))
+        by_budget.sort(key=seconds)
     if strategy == "spread" and len(nodes) > 1:
         # biggest node last: it carries output head + logits
         ok, out = _spread(model, by_budget[1:] + by_budget[:1], ctx, ubatch, on_dev)

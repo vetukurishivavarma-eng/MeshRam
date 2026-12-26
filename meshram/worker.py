@@ -41,6 +41,7 @@ class Worker:
         self.target = coordinator  # "host" or "host:port" from CLI; None = discover
         self.port = port
         self.pair_code = pair_code
+        self.private = False
         self.static = hw.static_info()
         self.temp = hw.TempReader()
         self.rpc = None            # Popen of rpc-server
@@ -48,6 +49,8 @@ class Worker:
         self.tunnel = None
         self.alloc_test_bytes = 0
         self.task = None           # human-readable current task
+        self.stopped = False
+        self.rpc_lock = asyncio.Lock()
         self.paused = None
         self.busy_streak = 0
         self.connected = False
@@ -114,6 +117,8 @@ class Worker:
         }
 
     def set_policy(self, p):
+        if self.private and p.get("tunnel_port") != 50053:
+            raise ValueError("private worker tunnel port is fixed at 50053")
         self.st.data["policy"] = policy.validate(p)
         self.st.save()
         self.event("owner updated contribution policy")
@@ -126,9 +131,13 @@ class Worker:
         print(f"\n  Coordinator {host}:{port} fingerprint: {cfp}")
         print(f"  This node's fingerprint:           {tls.short_fp(self.fp)}")
         print("  Approve this node in the coordinator dashboard ONLY if both fingerprints match there.\n")
+        expected = getattr(self, "expected_fp", None) or await asyncio.to_thread(
+            input, "Enter fingerprint from trusted coordinator screen to confirm: ")
+        if expected.strip().upper() != cfp:
+            raise RuntimeError("pairing fingerprint mismatch")
         secret = secrets.token_hex(16)
         ctx = tls.pinned_client_ctx(pem)
-        async with httpx.AsyncClient(verify=ctx, timeout=10) as c:
+        async with httpx.AsyncClient(trust_env=False, verify=ctx, timeout=10) as c:
             r = await c.post(f"https://{host}:{port}/api/pair", json={
                 "code": code, "node_id": self.st.data["node_id"], "name": self.st.data["name"],
                 "cert_pem": self.cert_pem, "poll_secret": secret, "hw": self.static})
@@ -140,12 +149,13 @@ class Worker:
             self.event(f"pairing requested at {host}:{port}; waiting for approval")
             while True:
                 await asyncio.sleep(2)
-                r = await c.get(f"https://{host}:{port}/api/pair/{rid}", params={"secret": secret})
+                r = await c.get(f"https://{host}:{port}/api/pair/{rid}", headers={"X-Pair-Secret": secret})
                 j = r.json()
                 if j.get("status") == "approved":
                     self.st.data["coordinator"] = {"addr": f"{host}:{port}", "cert_pem": pem, "token": j["token"]}
                     self.st.data.pop("pending_pair", None)
                     self.st.save()
+                    self.pair_code = None
                     self.event("approved by coordinator")
                     return
                 if j.get("status") in ("rejected", "expired", "unknown"):
@@ -156,6 +166,8 @@ class Worker:
     async def ensure_paired(self):
         c = self.st.data.get("coordinator")
         if c and c.get("token"):
+            if self.private and c["addr"] != "127.0.0.1:17861":
+                raise RuntimeError("pairing requires a separate private data directory")
             return
         if self.target:
             host, _, p = self.target.partition(":")
@@ -173,7 +185,14 @@ class Worker:
 
     # ---------- main loop ----------
     async def run(self):
-        asyncio.create_task(self._monitor())
+        monitor = asyncio.create_task(self._monitor())
+        try:
+            await self._connect_loop()
+        finally:
+            monitor.cancel()
+            await self._release(None)
+
+    async def _connect_loop(self):
         backoff = 1
         while True:
             try:
@@ -186,8 +205,7 @@ class Worker:
                     self.st.data.pop("coordinator", None)
                     self.st.save()
                     await self._release("revoked")
-                    if not self.pair_code:
-                        return
+                    return
                 else:
                     self.event(f"connect failed: HTTP {e.response.status_code}")
             except (OSError, ConnectionClosed, asyncio.TimeoutError) as e:
@@ -207,23 +225,30 @@ class Worker:
         host, _, port = c["addr"].rpartition(":")
         ctx = tls.pinned_client_ctx(c["cert_pem"])
         hdrs = {"Authorization": f"Bearer {c['token']}", "X-Node-Id": self.st.data["node_id"]}
-        async with connect(f"wss://{host}:{port}/ws", ssl=ctx, server_hostname="", additional_headers=hdrs,
+        async with connect(f"wss://{host}:{port}/ws", ssl=ctx, server_hostname="", proxy=None, additional_headers=hdrs,
                            max_size=8 * 2**20, open_timeout=10, ping_interval=10, ping_timeout=20) as ws:
             self.ws, self.connected, self.disconnected_at = ws, True, None
             self.coord_ip = socket.gethostbyname(host)
             self.event(f"connected to coordinator {host}:{port}")
             await self._send({"t": "hello", "static": self.static, "fp": tls.short_fp(self.fp),
                               "rpc_running": bool(self.rpc and self.rpc.poll() is None), "name": self.st.data["name"]})
+            jobs = set()
             sender = asyncio.create_task(self._metrics_loop())
             try:
                 async for msg in ws:
                     if isinstance(msg, bytes):
                         self._on_bytes(msg)
                     else:
-                        asyncio.create_task(self._on_msg(json.loads(msg)))
+                        job = asyncio.create_task(self._on_msg(json.loads(msg)))
+                        jobs.add(job)
+                        job.add_done_callback(jobs.discard)
             finally:
                 sender.cancel()
                 self.ws = None
+                for job in jobs:
+                    job.cancel()
+                await asyncio.gather(*jobs, sender, return_exceptions=True)
+                await self._release(None)
 
     async def _send(self, obj):
         if self.ws:
@@ -243,19 +268,19 @@ class Worker:
             snap = hw.snapshot(self.temp, self.procs())
             self.last_snap = snap
             self.busy_streak = self.busy_streak + 1 if policy.is_busy(snap, self.policy) else 0
-            reason = policy.pause_reason(snap, self.policy, self.busy_streak)
+            reason = "stopped by owner" if self.stopped else policy.pause_reason(snap, self.policy, self.busy_streak)
             if reason != self.paused:
                 self.event(f"paused: {reason}" if reason else "resumed contributing")
                 self.paused = reason
                 if reason and self.rpc:
                     await self._release(f"paused: {reason}")
-            # belt-and-braces: OS limit should make this impossible
+            # Also sample RSS for platforms with different OS accounting.
             rpc_ps = self._ps.get(self.rpc.pid) if self.rpc else None
             try:
                 rpc_rss = rpc_ps.memory_info().rss if rpc_ps else 0
             except psutil.Error:
                 rpc_rss = 0
-            if self.rpc_limit and rpc_rss > self.rpc_limit * 1.05:
+            if self.rpc_limit and rpc_rss > self.rpc_limit:
                 await self._release(f"rpc-server exceeded its memory limit "
                                     f"({rpc_rss >> 20} MiB > {self.rpc_limit >> 20} MiB)")
             if self.rpc and self.rpc.poll() is not None and self.rpc_limit:
@@ -276,7 +301,13 @@ class Worker:
         try:
             if not fn:
                 raise PermissionError(f"command '{op}' is not allowed")
-            data = await fn(self, args)
+            if op in ("rpc_start", "alloc_test") and (self.stopped or self.paused):
+                raise PermissionError("owner paused")
+            if op in ("rpc_start", "rpc_stop"):
+                async with self.rpc_lock:
+                    data = await fn(self, args)
+            else:
+                data = await fn(self, args)
             await self._send({"t": "result", "id": cid, "ok": True, "data": data})
         except Exception as e:
             await self._send({"t": "result", "id": cid, "ok": False, "error": f"{type(e).__name__}: {e}"})
@@ -286,10 +317,14 @@ class Worker:
         token = a.get("token")
         if not (isinstance(token, str) and len(token) == 64 and all(ch in "0123456789abcdef" for ch in token)):
             raise ValueError("bad token")
-        if self.paused:
+        if self.paused or self.stopped:
             raise PermissionError(f"node paused: {self.paused}")
         await self._release(None)
-        ok, why = policy.admit(mem, self.last_snap or hw.snapshot(self.temp), self.policy, self.allocated())
+        snap = hw.snapshot(self.temp, self.procs())
+        reason = policy.pause_reason(snap, self.policy, self.busy_streak)
+        if reason or self.stopped:
+            raise PermissionError(reason or "owner stopped")
+        ok, why = policy.admit(mem, snap, self.policy, self.allocated())
         if not ok:
             raise PermissionError(why)
         port = runtime.free_port()
@@ -298,19 +333,21 @@ class Worker:
                                             log_path=os.path.join(self.dir, "rpc-server.log"))
         self.rpc_limit = mem
         await asyncio.sleep(0.7)
-        if self.rpc.poll() is not None:
+        if not self.rpc or self.rpc.poll() is not None:
             self.rpc_limit = 0
             raise RuntimeError("rpc-server failed to start (see rpc-server.log)")
         self.tunnel = TunnelServer(self.policy["tunnel_port"], tls.server_ctx(self.crt, self.key), port, token,
                                    {self.coord_ip})
         try:
+            if self.coord_ip == "127.0.0.1":
+                self.tunnel.bind = "127.0.0.1"
             await self.tunnel.start()
         except OSError as e:
             await self._release(None)
             raise RuntimeError(f"cannot listen on tunnel port {self.policy['tunnel_port']}: {e}")
         self.task = f"serving model layers {a.get('layers', '')}".strip()
         self.event(f"rpc-server started: {mem >> 20} MiB OS limit, {threads} threads, tunnel :{self.policy['tunnel_port']}")
-        return {"tunnel_port": self.policy["tunnel_port"], "threads": threads}
+        return {"tunnel_port": 50052 if self.private else self.policy["tunnel_port"], "threads": threads}
 
     async def cmd_rpc_stop(self, a):
         await self._release("stopped by coordinator")
@@ -322,6 +359,8 @@ class Worker:
         ok, why = policy.admit(nbytes, self.last_snap or hw.snapshot(self.temp), self.policy, self.allocated())
         if not ok:
             raise PermissionError(why)
+        if self.alloc_test_bytes:
+            raise PermissionError("memory test busy")
         self.alloc_test_bytes = nbytes
         self.task = f"memory test {nbytes >> 20} MiB"
         try:
@@ -350,19 +389,18 @@ class Worker:
             r["done"].set_result(time.perf_counter() - r["t0"])
 
     async def _release(self, reason):
-        if self.tunnel:
-            await self.tunnel.stop()
-            self.tunnel = None
-        if self.rpc:
-            if self.rpc.poll() is None:
-                self.rpc.kill()
-                await asyncio.to_thread(self.rpc.wait)
-            self.rpc = None
-        if self.rpc_limit and reason:
-            self.event(f"released cluster memory ({self.rpc_limit >> 20} MiB): {reason}")
-            await self._send({"t": "released", "reason": reason})
-        self.rpc_limit = 0
+        tunnel, self.tunnel = self.tunnel, None
+        rpc, self.rpc = self.rpc, None
+        released, self.rpc_limit = self.rpc_limit, 0
         self.task = None
+        if rpc and rpc.poll() is None:
+            rpc.kill()
+            await asyncio.to_thread(rpc.wait)
+        if tunnel:
+            await tunnel.stop()
+        if released and reason:
+            self.event(f"released cluster memory ({released >> 20} MiB): {reason}")
+            await self._send({"t": "released", "reason": reason})
 
 
 COMMANDS = {"rpc_start": Worker.cmd_rpc_start, "rpc_stop": Worker.cmd_rpc_stop,

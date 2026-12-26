@@ -70,7 +70,7 @@ class TunnelServer:
         self.rejected = 0
 
     async def start(self):
-        self.server = await asyncio.start_server(self._handle, "0.0.0.0", self.port, ssl=self.ssl)
+        self.server = await asyncio.start_server(self._handle, getattr(self, "bind", "0.0.0.0"), self.port, ssl=self.ssl)
 
     async def stop(self):
         if self.server:

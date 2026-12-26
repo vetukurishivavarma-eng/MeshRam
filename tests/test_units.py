@@ -219,3 +219,16 @@ def test_network_scope_allows_lan_and_overlay_vpn_but_not_internet():
         assert _lan(ip), ip  # LAN, loopback, Tailscale/Headscale (100.64/10, fd7a::/48)
     for ip in ("8.8.8.8", "100.128.0.1", "1.1.1.1", "not-an-ip"):
         assert not _lan(ip), ip
+
+
+def test_required_sensors_fail_closed():
+    for key in ("only_when_charging", "require_temperature"):
+        assert "unavailable" in policy.pause_reason(snap(), policy.validate({key: True}), 0)
+
+
+def test_single_fit_prefers_faster_link():
+    slow, fast = nodes(8, 7)
+    slow.update(mbit_s=4, rtt_ms=100)
+    fast.update(mbit_s=80, rtt_ms=20)
+    result = scheduler.plan(fake_model(), [slow, fast])
+    assert result["assignments"][0]["node_id"] == fast["id"]

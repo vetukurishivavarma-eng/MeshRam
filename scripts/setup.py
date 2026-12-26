@@ -5,6 +5,7 @@
   python scripts/setup.py --model 3b      # also fetch a bigger model for real 2-laptop tests
 """
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -34,7 +35,7 @@ def asset_pattern(backend):
     return rf"bin-ubuntu-{'' if backend == 'cpu' else backend + r'-([\d.]+-)?'}{a}\.(zip|tar\.gz)$"
 
 
-def fetch(url, dest=None):
+def fetch(url, dest=None, digest=None):
     print("downloading", url)
     req = urllib.request.Request(url, headers={"User-Agent": "meshram-setup"})
     with urllib.request.urlopen(req) as r:
@@ -47,8 +48,15 @@ def fetch(url, dest=None):
                 done += len(chunk)
                 if total:
                     print(f"\r  {done >> 20}/{total >> 20} MiB", end="", flush=True)
+        verify(dest + ".part", digest)
         os.replace(dest + ".part", dest)
         print()
+
+
+def verify(path, digest):
+    with open(path, "rb") as f:
+        if hashlib.file_digest(f, "sha256").hexdigest() != digest:
+            sys.exit("SHA256 mismatch: " + path)
 
 
 def main():
@@ -56,6 +64,8 @@ def main():
     ap.add_argument("--backend", default="cpu", choices=["cpu", "vulkan", "cuda"])
     ap.add_argument("--model", default="0.5b", choices=[*MODELS, "none"])
     a = ap.parse_args()
+    with open(os.path.join(ROOT, "scripts", "sha256.json")) as f:
+        manifest = json.load(f)
     out = os.path.join(ROOT, "runtime", "llama")
     if not any(f.startswith("llama-server") for f in (os.listdir(out) if os.path.isdir(out) else [])):
         rel = json.loads(fetch(f"https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/{TAG}"))
@@ -70,6 +80,8 @@ def main():
         os.makedirs(out, exist_ok=True)
         for asset in pick:
             data = fetch(asset["browser_download_url"])
+            if hashlib.sha256(data).hexdigest() != manifest["runtime"].get(asset["name"]):
+                sys.exit("unrecognized runtime or SHA256 mismatch")
             if asset["name"].endswith(".zip"):
                 zipfile.ZipFile(io.BytesIO(data)).extractall(out)
             else:
@@ -89,7 +101,8 @@ def main():
         os.makedirs(os.path.join(ROOT, "models"), exist_ok=True)
         dest = os.path.join(ROOT, "models", MODELS[a.model].rsplit("/", 1)[1])
         if not os.path.exists(dest):
-            fetch(MODELS[a.model], dest)
+            fetch(MODELS[a.model], dest, manifest["models"][a.model])
+        verify(dest, manifest["models"][a.model])
         print("model ready:", dest)
 
 

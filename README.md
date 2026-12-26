@@ -1,5 +1,7 @@
 # MeshRAM AI — computers that work together as one AI machine
 
+**[Private alpha setup for two trusted computers](PRIVATE-ALPHA.md)** · WebRTC, optional authenticated TURN, no VPN client. Local simulations only. Never expose native RPC.
+
 MeshRAM turns several ordinary computers on one LAN into a single cluster that can run an LLM too large for any
 one of them. It doesn't fake "pooled RAM". It **splits the model's transformer layers across machines** and moves the
 activations between them for every token, using llama.cpp's RPC backend underneath. On top of that it adds pairing,
@@ -17,7 +19,9 @@ approval, TLS, OS-enforced memory limits, owner controls, scheduling, failure ha
    worker B: TunnelServer :50052 ─▶ rpc-server (127.0.0.1) layers 19–23 [Job Object memory limit]
 ```
 
-## What actually works (verified on this machine, 2026-11-20)
+## Historical LAN measurements from main (2026-11-20)
+
+These results predate the alpha memory accounting. The old 0.25 GiB placement example no longer applies.
 
 | | Result |
 |---|---|
@@ -54,21 +58,8 @@ or drop any `.gguf` into `models/`.
 
 ## Computers on different networks (mobile data, different homes)
 
-Mobile networks put every device behind carrier-grade NAT, so neither side can accept an incoming connection, and
-UDP discovery can't cross networks. MeshRAM doesn't reinvent NAT traversal. It runs over an **overlay VPN**:
+Use the [WebRTC private alpha guide](PRIVATE-ALPHA.md) for two trusted computers. Existing LAN and private overlay address support remains available. The worker now requires you to type the trusted coordinator fingerprint before pairing. Never forward the node or worker ports.
 
-* **Tailscale** (free personal plan, WireGuard-based): install it on every computer and log in with the same
-  account. Each machine gets a stable `100.x.y.z` address that works across any networks (direct when NAT allows,
-  via encrypted relay otherwise). Start workers with `--coordinator <coordinator's 100.x IP>`.
-* **Headscale** (self-hosted Tailscale control server) if no third party should be involved, or ZeroTier /
-  plain WireGuard via a cheap VPS: all work, since MeshRAM only needs IP reachability.
-
-MeshRAM accepts LAN, loopback and overlay ranges (`100.64.0.0/10`, private IPv6) and still **rejects public internet
-addresses**. Its own TLS + pairing + tokens run inside the VPN's encryption. Verified 2026-11-20: pairing, control
-channel and layer tunnel over this machine's Tailscale address.
-
-**Expect it to be slow.** Mobile round trips are 30–100 ms instead of ~3 ms on Wi-Fi, and every generated token waits on
-round trips to each worker, so plan for **single-digit tokens/second, often ~1–3 tok/s**. Relayed Tailscale paths are slower still.
 **Each model load sends that worker's layers over the link** (for example 187 MiB for 19 layers of the 0.5B model, ~1–2 GB for
 a 3B/7B share), which counts against data caps. The dashboard shows "Sent at load" per node and flags links over 25 ms.
 Load once and keep the model loaded, use "Fewest nodes" placement, and put the coordinator on the best connection.
@@ -165,13 +156,13 @@ install or sign, and a Tauri shell would only wrap the same page. Add it when an
   require an `X-MeshRAM` header on writes (blocks cross-site requests). The node API rejects source IPs outside LAN/overlay-VPN ranges. Pairing is rate-limited.
 * **Workers can't be told to run arbitrary things.** The only commands are `rpc_start`, `rpc_stop`, `alloc_test`
   and `net_test`, with type/range-checked arguments, executed inside the owner's policy. There's no shell, file write or arbitrary process.
-* **Isolation:** rpc-server runs at below-normal priority, under an OS memory limit, killed with its agent.
+* **Isolation:** rpc-server runs at below-normal priority, under an OS memory limit. Normal disconnects trigger cleanup. Check for orphan processes after a crash.
 * **Revocation:** **Remove** deletes the token, drops the connection and stops the node's model memory. The worker must re-pair.
 
 ## 6. Resource contribution
 
 Defaults: the owner keeps `max(2 GiB, 25 %)` of RAM. The cluster may use at most `min(max_ram_gb, total − reserve)`,
-and never pushes available RAM below `max(1 GiB, 10 %)`. CPU limit → compute thread count, at below-normal priority.
+and admission aims to leave at least `max(1 GiB, 10 %)`. CPU limit → compute thread count, at below-normal priority.
 Pause rules (release memory immediately): on battery (if charging-only), owner active (if idle-only), temperature limit,
 host low on memory, and owner CPU > threshold for 6 s (cluster load excluded). Every figure is live from the OS.
 

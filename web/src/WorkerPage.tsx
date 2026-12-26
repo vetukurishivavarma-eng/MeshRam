@@ -46,7 +46,7 @@ export default function WorkerPage() {
         </dl>
         <p className="mt-4 text-xs text-ink-3">
           Cluster memory is held by a llama.cpp rpc-server process under an OS-enforced limit (Windows Job Object / RLIMIT_AS); allocations beyond it fail.
-          At least {gib(m.min_free)} always stays free; if you need the memory back, the agent releases it.
+          Admission targets {gib(m.min_free)} free. Linux limits address space. Coordinator RSS is sampled. Save limits to resume after stopping.
         </p>
         {s.rpc_running && <div className="mt-3"><Btn kind="danger" onClick={() => api("/api/local/stop", {})}>Stop contributing now</Btn></div>}
       </Panel>
@@ -54,7 +54,7 @@ export default function WorkerPage() {
       <div className="mt-4 grid gap-4 md:grid-cols-2">
         <Panel title="Your limits" right={dirty ? <Btn kind="primary" onClick={save}>Save</Btn> : msg ? <span className="text-xs text-ink-3">{msg}</span> : null}>
           <div className="space-y-4">
-            <Field label={`Max RAM for the cluster: ${p.max_ram_gb} GiB`} hint={`Hard ceiling. Effective cap is also limited to total − reserve = ${gib(m.total - m.host_reserve)}.`}>
+            <Field label={`Max RAM for the cluster: ${p.max_ram_gb} GiB`} hint={`Contribution budget. Effective cap is also limited to total − reserve = ${gib(m.total - m.host_reserve)}.`}>
               <input type="range" min={0} max={Math.max(1, Math.floor(m.total / 2 ** 30))} step={0.25} value={p.max_ram_gb} onChange={(e) => set("max_ram_gb", +e.target.value)} className="w-full accent-[#3987e5]" />
             </Field>
             <Field label={`Max CPU: ${p.max_cpu_pct}%`} hint={`= ${Math.max(1, Math.floor((s.static.cpu_logical * p.max_cpu_pct) / 100))} of ${s.static.cpu_logical} threads, run at below-normal priority.`}>
@@ -63,6 +63,7 @@ export default function WorkerPage() {
             <div className="divide-y divide-line">
               <Toggle label="Allow GPU" on={p.allow_gpu} onChange={(v) => set("allow_gpu", v)} />
               <Toggle label="Only when I'm idle" on={p.only_when_idle} onChange={(v) => set("only_when_idle", v)} />
+              <Toggle label="Require a temperature reading" on={p.require_temperature} onChange={(v) => set("require_temperature", v)} />
               <Toggle label="Only while charging" on={p.only_when_charging} onChange={(v) => set("only_when_charging", v)} />
               <Toggle label="Stop when I use the computer heavily" on={p.pause_when_busy} onChange={(v) => set("pause_when_busy", v)} />
             </div>
@@ -71,7 +72,7 @@ export default function WorkerPage() {
               <Field label="Busy CPU %"><input type="number" className={inputCls} value={p.busy_cpu_pct} onChange={(e) => set("busy_cpu_pct", +e.target.value)} /></Field>
               <Field label="Max temp °C"><input type="number" className={inputCls} value={p.max_temp_c} onChange={(e) => set("max_temp_c", +e.target.value)} /></Field>
             </div>
-            <Field label="Tunnel port (LAN, TLS)" hint="Allow this TCP port in the firewall for Private networks.">
+            <Field label="Tunnel port (LAN, TLS)" hint="Leave unchanged in WebRTC mode. Never forward this port.">
               <input type="number" className={inputCls} value={p.tunnel_port} onChange={(e) => set("tunnel_port", +e.target.value)} />
             </Field>
             {msg && msg !== "saved" && <div className="text-xs text-serious">◆ {msg}</div>}

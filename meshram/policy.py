@@ -8,6 +8,7 @@ DEFAULTS = {
     "only_when_idle": False,
     "idle_minutes": 5,
     "only_when_charging": False,
+    "require_temperature": False,
     "max_temp_c": 90,
     "pause_when_busy": True,    # owner starts heavy work -> release cluster resources
     "busy_cpu_pct": 85,
@@ -76,6 +77,8 @@ def threads(policy, logical_cpus):
 
 def pause_reason(snap, policy, busy_streak):
     """Why this node must not contribute right now, or None. busy_streak = consecutive busy samples."""
+    if policy["only_when_charging"] and snap["charging"] is None:
+        return "charging sensor unavailable"
     if policy["only_when_charging"] and snap["charging"] is False:
         return "on battery (owner allows charging-only)"
     if policy["only_when_idle"]:
@@ -83,6 +86,8 @@ def pause_reason(snap, policy, busy_streak):
             return "idle detection unavailable on this OS (only-when-idle is on)"
         if snap["idle_s"] < policy["idle_minutes"] * 60:
             return f"owner active (idle {int(snap['idle_s'])}s < {policy['idle_minutes']} min)"
+    if policy["require_temperature"] and snap["temp_c"] is None:
+        return "temperature sensor unavailable"
     if snap["temp_c"] is not None and snap["temp_c"] >= policy["max_temp_c"]:
         return f"temperature {snap['temp_c']}°C >= limit {policy['max_temp_c']}°C"
     if snap["ram_available"] < min_free(snap["ram_total"]) // 2:

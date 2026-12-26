@@ -1,5 +1,6 @@
 import json
 import os
+import tempfile
 
 
 class Store:
@@ -15,7 +16,7 @@ class Store:
             self.data = {}
 
     def save(self):
-        tmp = self.path + ".tmp"
-        with open(tmp, "w") as f:
+        with tempfile.NamedTemporaryFile(mode="w", dir=os.path.dirname(self.path), delete=False) as f:
+            tmp = f.name
             json.dump(self.data, f, indent=1)
         os.replace(tmp, self.path)

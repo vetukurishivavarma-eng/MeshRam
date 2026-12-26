@@ -59,7 +59,7 @@ class Cluster:
                                           ssl_certfile=self.c.crt, ssl_keyfile=self.c.key))]
         self.ctasks = [asyncio.create_task(s.serve()) for s in self.servers] + [asyncio.create_task(self.c.housekeeping())]
         await until(lambda: all(s.started for s in self.servers), msg="servers")
-        self.admin = httpx.AsyncClient(base_url=f"http://127.0.0.1:{self.up}", headers={"X-MeshRAM": "1"}, timeout=120)
+        self.admin = httpx.AsyncClient(trust_env=False, base_url=f"http://127.0.0.1:{self.up}", headers={"X-MeshRAM": "1"}, timeout=120)
 
     async def stop_coordinator(self):
         for s in self.servers:
@@ -72,6 +72,7 @@ class Cluster:
     def worker(self, name, ram_gb=1.5, code=None):
         w = Worker(os.path.join(self.tmp, name), name=name, coordinator=f"127.0.0.1:{self.np}",
                    pair_code=code or self.c.st.data["pairing_code"])
+        w.expected_fp = tls.short_fp(self.c.fp)
         w.set_policy(w.policy | {"max_ram_gb": ram_gb, "tunnel_port": port(), "pause_when_busy": False})
         self.tasks.append(asyncio.create_task(w.run()))
         return w
@@ -139,7 +140,7 @@ def test_registration_auth_and_duplicates(tmp_path):
             assert node["online"] and node["status"]["memory"]["total"] > 0
             assert node["status"]["memory"]["contribution_cap"] <= int(1.5 * 2**30)
             # duplicate registration of the same node id is refused
-            async with httpx.AsyncClient(verify=False) as h:
+            async with httpx.AsyncClient(trust_env=False, verify=False) as h:
                 r = await h.post(f"https://127.0.0.1:{cl.np}/api/pair", json={
                     "code": cl.c.st.data["pairing_code"], "node_id": nid(w), "name": "dup",
                     "cert_pem": w.cert_pem, "poll_secret": "x"})
@@ -151,7 +152,7 @@ def test_registration_auth_and_duplicates(tmp_path):
                                    additional_headers={"X-Node-Id": nid(w), "Authorization": "Bearer " + "0" * 64}):
                     pass
             # the dashboard API rejects cross-site writes and foreign Host headers
-            async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{cl.up}") as h:
+            async with httpx.AsyncClient(trust_env=False, base_url=f"http://127.0.0.1:{cl.up}") as h:
                 assert (await h.post("/api/pairing/rotate")).status_code == 403
                 assert (await h.get("/api/state", headers={"Host": "evil.example"})).status_code == 403
             # a coordinator with a different certificate is not trusted by the worker (pinning)
@@ -298,4 +299,38 @@ def test_distributed_inference_correctness_failure_and_cancel(tmp_path):
             await b._release(None)
             await until(lambda: d.state == "failed", timeout=30, msg="failure detected")
             assert "node-b" in d.error and "lost" in d.error
+    run(t())
+
+
+def test_wrong_fingerprint_never_submits_pair_request(tmp_path):
+    async def t():
+        async with cluster(tmp_path) as cl:
+            w = Worker(str(tmp_path / "untrusted"))
+            w.expected_fp = "wrong"
+            with pytest.raises(RuntimeError, match="fingerprint mismatch"):
+                await w.pair("127.0.0.1", cl.np, cl.c.st.data["pairing_code"])
+            assert not cl.c.pending
+    run(t())
+
+
+def test_host_budget_and_partial_start_cleanup(tmp_path):
+    async def t():
+        c = cm.Coordinator(str(tmp_path))
+        c.host_policy["max_ram_gb"] = 0
+        model = {"file": "fixture", "size_bytes": 1}
+        plan = {"assignments": [], "ctx": 512}
+        d = await c.deploy(model, plan, native=True)
+        assert d.state == "failed" and "budget" in d.error and d.proc is None
+        c.host_policy["max_ram_gb"] = 2
+        c.st.data["nodes"]["peer"] = {}
+        c.live["peer"] = object()
+        calls = []
+        async def command(nid, op, args, timeout):
+            calls.append(op)
+            if op == "rpc_start":
+                raise TimeoutError("response lost")
+        c.command = command
+        plan["assignments"] = [dict(node_id="peer", est_bytes=1, start=0, end=1)]
+        d = await c.deploy(model, plan)
+        assert d.state == "failed" and calls == ["rpc_start", "rpc_stop"]
     run(t())

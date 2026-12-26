@@ -120,7 +120,10 @@ def snapshot(temp_reader, procs=()):
             cluster_cpu += p.cpu_percent(None) / (psutil.cpu_count() or 1)
         except psutil.Error:
             pass
-    bat = psutil.sensors_battery() if hasattr(psutil, "sensors_battery") else None
+    try:
+        bat = psutil.sensors_battery() if hasattr(psutil, "sensors_battery") else None
+    except (OSError, psutil.Error, NotImplementedError):
+        bat = None
     return {
         "ts": time.time(),
         "ram_total": vm.total,

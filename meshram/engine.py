@@ -14,8 +14,9 @@ import secrets
 import time
 
 import httpx
+import psutil
 
-from . import runtime, tls
+from . import runtime, tls, policy, hw
 from .tunnel import TunnelClient
 
 
@@ -28,6 +29,7 @@ class LlmPipeline:
         self.id = secrets.token_hex(4)
         self.native = native  # True = single machine, no RPC, no network (baseline)
         self.state, self.error = "starting", None
+        self.reserved = set()
         self.parts = []  # [{node_id, name, start, end, ip, tunnel, local_port}]
         self.proc, self.port = None, None
         self.log_path = os.path.join(log_dir, f"llama-server-{self.id}.log")
@@ -48,6 +50,19 @@ class LlmPipeline:
 
     async def start(self):
         try:
+            owner = self.c.local_worker
+            limits = owner.policy if owner else self.c.host_policy
+            snap = hw.snapshot(self.c.temp)
+            local = sum(a["est_bytes"] for a in self.plan["assignments"]
+                        if self.c.st.data["nodes"][a["node_id"]].get("local"))
+            host = self.plan.get("host_bytes", 0) + 192 * 2**20
+            if self.native:
+                host += self.plan.get("need_bytes", self.model["size_bytes"])
+            reason = policy.pause_reason(snap, limits, 0)
+            if reason or (owner and (owner.paused or owner.stopped)):
+                raise PermissionError(reason or "local owner paused")
+            if host + local > policy.budget(snap, limits, 0):
+                raise PermissionError("coordinator host plus local shard exceed available owner budget")
             rpc_ports = []
             if not self.native:
                 for a in self.plan["assignments"]:
@@ -55,22 +70,28 @@ class LlmPipeline:
                     if not node:
                         raise RuntimeError(f"node {a['name']} is offline")
                     token = secrets.token_hex(32)
+                    self.reserved.add(a["node_id"])
                     r = await self.c.command(a["node_id"], "rpc_start",
                                              {"mem_bytes": a["est_bytes"], "token": token,
                                               "layers": f"{a['start']}-{a['end'] - 1}"}, timeout=30)
+                    if self.state != "starting":
+                        return
                     ctx = tls.pinned_client_ctx(self.c.st.data["nodes"][a["node_id"]]["cert_pem"])
                     t = TunnelClient(node.ip, r["tunnel_port"], ctx, token)
                     lp = await t.start()
+                    if self.state != "starting":
+                        await t.stop()
+                        return
                     self.parts.append({**a, "ip": node.ip, "tunnel": t, "local_port": lp, "actual": None})
                     rpc_ports.append(lp)
             self.port = runtime.free_port()
-            threads = os.cpu_count() // 2 or 1
+            threads = policy.threads(limits, os.cpu_count())
             self.proc = runtime.start_llama_server(self.model["path"], rpc_ports, self.plan.get("tensor_split"),
                                                    self.plan.get("head", "host") == "host",
                                                    self.plan["ctx"], self.plan["ubatch"], self.port, threads,
                                                    self.log_path)
             self.state = "loading"
-            async with httpx.AsyncClient(timeout=2) as h:
+            async with httpx.AsyncClient(trust_env=False, timeout=2) as h:
                 while True:
                     if self.proc.poll() is not None:
                         raise RuntimeError(f"llama-server exited during load: {self._log_tail()}")
@@ -92,6 +113,9 @@ class LlmPipeline:
             self.state = "ready"
             self.c.event(f"model {self.model['file']} ready in {self.load_seconds}s on "
                          + (", ".join(f"{p['name']}[{p['start']}-{p['end'] - 1}]" for p in self.parts) or "local CPU"))
+        except asyncio.CancelledError:
+            await self.stop("cancelled")
+            raise
         except Exception as e:
             await self.stop(f"failed: {e}", failed=True)
 
@@ -108,11 +132,13 @@ class LlmPipeline:
         self.state, self.error = ("failed", reason) if failed else ("stopped", None)
         if self.proc and self.proc.poll() is None:
             self.proc.kill()
+            await asyncio.to_thread(self.proc.wait)
         for p in self.parts:
             await p["tunnel"].stop()
-            if p["node_id"] in self.c.live:
+        for nid in self.reserved:
+            if nid in self.c.live:
                 try:
-                    await self.c.command(p["node_id"], "rpc_stop", {}, timeout=10)
+                    await self.c.command(nid, "rpc_stop", {}, timeout=10)
                 except Exception:
                     pass
         self.c.event(f"deployment {self.id}: {reason}")
@@ -123,6 +149,19 @@ class LlmPipeline:
             return None
         if self.proc and self.proc.poll() is not None:
             return f"inference process exited (code {self.proc.returncode}): {self._log_tail(3)}"
+        if self.proc:
+            owner = self.c.local_worker
+            limits = owner.policy if owner else self.c.host_policy
+            snap = hw.snapshot(self.c.temp)
+            try:
+                rss = psutil.Process(self.proc.pid).memory_info().rss
+            except psutil.Error:
+                return "cannot monitor coordinator memory"
+            if rss + (owner.allocated() if owner else 0) > policy.contribution_cap(snap["ram_total"], limits):
+                return "coordinator memory budget exceeded"
+            reason = policy.pause_reason(snap, limits, 0)
+            if reason or (owner and (owner.paused or owner.stopped)):
+                return reason or "local owner paused"
         for p in self.parts:
             n = self.c.live.get(p["node_id"])
             if not n:
@@ -147,7 +186,7 @@ class LlmPipeline:
                 "timings_per_token": False}
         n, timings = 0, None
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=5)) as h:
+            async with httpx.AsyncClient(trust_env=False, timeout=httpx.Timeout(600, connect=5)) as h:
                 async with h.stream("POST", f"http://127.0.0.1:{self.port}/v1/chat/completions", json=body) as r:
                     if r.status_code != 200:
                         yield _sse({"error": f"llama-server HTTP {r.status_code}: {(await r.aread())[:300]!r}"})
@@ -177,7 +216,7 @@ class LlmPipeline:
         self.busy = True
         t0, traffic0 = time.time(), self.traffic()
         try:
-            async with httpx.AsyncClient(timeout=900) as h:
+            async with httpx.AsyncClient(trust_env=False, timeout=900) as h:
                 r = await h.post(f"http://127.0.0.1:{self.port}/completion", json={
                     "prompt": prompt, "n_predict": n_predict, "temperature": 0, "top_k": 1, "seed": 1,
                     "cache_prompt": False, "ignore_eos": True})

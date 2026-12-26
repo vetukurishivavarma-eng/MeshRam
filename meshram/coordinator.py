@@ -62,6 +62,8 @@ class Live:
 class Coordinator:
     def __init__(self, data_dir, node_port=7861, models_dir=None):
         self.dir = data_dir
+        self.host_policy = policy.validate({})
+        self.local_worker = None
         self.node_port = node_port
         self.models_dir = models_dir or os.path.join(runtime.ROOT, "models")
         self.st = store.Store(os.path.join(data_dir, "state.json"))
@@ -242,6 +244,8 @@ class Coordinator:
         if failed.native or getattr(failed, "replanned", False) or self.bench_job:
             return
         await asyncio.sleep(3)
+        if self.deployment is not failed or getattr(failed, "cancelled", False):
+            return
         lost = {p["node_id"] for p in failed.parts if p["node_id"] not in self.live
                 or (self.live[p["node_id"]].status or {}).get("paused")}
         plan = scheduler.plan(failed.model, [n for n in self.budgets() if n["id"] not in lost],
@@ -262,9 +266,10 @@ class Coordinator:
             st = n.status or {}
             mem = st.get("memory") or {}
             b = 0 if st.get("paused") else mem.get("budget", 0)
-            if self._in_deployment(nid):
+            if not st.get("paused") and self._in_deployment(nid):
                 b += mem.get("allocated", 0)  # its own current allocation would be released on redeploy
-            out.append({"id": nid, "name": self._name(nid), "budget": b})
+            out.append({"id": nid, "name": self._name(nid), "budget": b,
+                        "rtt_ms": _avg(n.rtts), "mbit_s": (n.net or {}).get("mbit_s")})
         return out
 
     def summary(self):
@@ -492,7 +497,11 @@ def _lan(ip):
 def _lan_ips():
     import socket
     import psutil
-    return [a.address for addrs in psutil.net_if_addrs().values() for a in addrs
+    try:
+        interfaces = psutil.net_if_addrs()
+    except (OSError, psutil.Error):
+        return []
+    return [a.address for addrs in interfaces.values() for a in addrs
             if a.family == socket.AF_INET and not a.address.startswith(("127.", "169.254."))]
 
 
@@ -536,9 +545,10 @@ def node_app(c: Coordinator):
         return {"request_id": rid, "coordinator_fp": tls.short_fp(c.fp)}
 
     @app.get("/api/pair/{rid}")
-    async def pair_status(rid: str, secret: str, req: Request):
+    async def pair_status(rid: str, req: Request, secret: str = ""):
+        secret = req.headers.get("X-Pair-Secret", secret)
         p = c.pending.get(rid)
-        if not p or not hmac.compare_digest(_h(secret), p["secret_hash"]):
+        if not p or time.time() - p["created"] > 300 or not hmac.compare_digest(_h(secret), p["secret_hash"]):
             return {"status": "unknown"}
         if p["status"] == "approved":
             del c.pending[rid]
@@ -582,6 +592,8 @@ def admin_app(c: Coordinator):
         p = c.pending.get(rid)
         if not p or p["status"] != "pending":
             raise HTTPException(404, "no such pending request")
+        if time.time() - p["created"] > 300 or p["node_id"] in c.st.data["nodes"]:
+            raise HTTPException(409, "expired or already paired")
         if action == "reject":
             p["status"] = "rejected"
             c.event(f"rejected {p['name']}")
@@ -603,6 +615,9 @@ def admin_app(c: Coordinator):
 
     @app.post("/api/nodes/{nid}/revoke")
     async def revoke(nid: str):
+        for rid, pending in list(c.pending.items()):
+            if pending["node_id"] == nid:
+                del c.pending[rid]
         rec = c.st.data["nodes"].pop(nid, None)
         if not rec:
             raise HTTPException(404)
@@ -687,6 +702,7 @@ def admin_app(c: Coordinator):
     @app.post("/api/undeploy")
     async def undeploy():
         if c.deployment:
+            c.deployment.cancelled = True
             await c.deployment.stop("stopped by user")
         return {"ok": True}
 

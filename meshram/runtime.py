@@ -63,7 +63,7 @@ class _MemLimit:
         import resource
         if not self.limit:
             return None
-        limit = self.limit + 768 * 2**20  # address-space slack for thread stacks / libs (AS != RSS)
+        limit = self.limit  # address space, including libraries and stacks
 
         def f():
             resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
@@ -114,7 +114,7 @@ def start_rpc_server(port, threads, mem_limit, cache_dir, cpu_only=True, log_pat
     args = [binary("ggml-rpc-server", "rpc-server"), "-H", "127.0.0.1", "-p", str(port), "-t", str(threads), "-c"]
     if has_gpu_backend():  # always exactly one device per node: the planner maps one -ts slot per node
         args += ["-d", (None if cpu_only else gpu_device()) or "CPU"]
-    env = dict(os.environ, LLAMA_CACHE=cache_dir)
+    env = dict(os.environ, LLAMA_CACHE=cache_dir, MALLOC_ARENA_MAX="2")
     lim = _MemLimit(mem_limit)
     logf = open(log_path, "wb") if log_path else subprocess.DEVNULL
     p = subprocess.Popen(args, stdout=logf, stderr=subprocess.STDOUT, env=env, creationflags=_flags(),
