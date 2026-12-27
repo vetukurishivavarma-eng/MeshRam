@@ -15,13 +15,26 @@ public class Probe {
         for(int i=0;i<10;i++) for(int mask=0;mask<128;mask++){
             byte[] x=new byte[7];
             for(int j=0;j<7;j++)x[j]=(byte)((patterns[i].charAt(j)-48)*90+10*((mask>>j)&1));
-            assert Worker.compute(x,true)[0]==i;
+            int[] scores=Worker.logits(x);
+            for(int j=0;j<10;j++) if(i!=j)assert scores[i]>scores[j];
         }
         try(Socket s=new Socket()){
-            String msg=Worker.run(s,InetAddress.getByName("127.0.0.1"),args[0].equals("digit"),new Worker.UI(){
+            String msg=Worker.run(s,InetAddress.getByName("127.0.0.1"),args[0].matches("[0-9]+")?Integer.parseInt(args[0]):4,new Worker.UI(){
                 public boolean compare(String text){return text.equals(args[1]);}
                 public void code(String code){System.out.println(code);}
-                public void guard() throws IOException {if(args[0].equals("unsafe"))throw new IOException();}
+                int pass;
+                public void progress(int n){
+                    pass=n;
+                    if(n==2 && args[0].equals("disconnect"))try{s.close();}catch(IOException ignored){}
+                }
+                public long available(){
+                    try{
+                        for(String line:java.nio.file.Files.readAllLines(java.nio.file.Paths.get("/proc/meminfo")))
+                            if(line.startsWith("MemAvailable:")) return Long.parseLong(line.substring(13).trim().split(" +")[0])*1024;
+                    }catch(IOException e){throw new AssertionError(e);}
+                    throw new AssertionError();
+                }
+                public void guard() throws IOException {if(args[0].equals("unsafe") || (pass==2 && args[0].equals("pressure")))throw new IOException();}
             });
             System.out.println(msg);
         }

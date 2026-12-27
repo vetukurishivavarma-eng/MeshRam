@@ -14,7 +14,8 @@ public final class Main extends Activity {
     EditText address;
     Button start,accept,stop;
     TextView status;
-    CheckBox digit;
+    Spinner sizes;
+    static final int[] OPTIONS={4,8,16,32,64};
     volatile Session current;
 
     int dp(int v){return (int)(v*getResources().getDisplayMetrics().density);}
@@ -36,13 +37,16 @@ public final class Main extends Activity {
         body.setPadding(dp(22),dp(46),dp(22),dp(54)); scroll.addView(body);
         setContentView(scroll);
         text("MESHRAM     /     LAN ALPHA",13).setTypeface(Typeface.DEFAULT_BOLD);
-        text("One task on this phone",26).setTypeface(Typeface.DEFAULT_BOLD);
-        text("Use your own laptop on trusted Wi-Fi. Run one 32 × 32 matrix product and send the result and timing. No RAM sharing.",16);
+        text("Keep weights on phone",26).setTypeface(Typeface.DEFAULT_BOLD);
+        text("Trusted Wi-Fi only. Three passes on one selected weight block, plus tiny digit scores. Shares results, timing, free RAM and heap measurements. No Windows RAM expansion.",16);
         address=new EditText(this); address.setHint("Laptop Wi-Fi IPv4");
         address.setSingleLine(); address.setKeyListener(android.text.method.DigitsKeyListener.getInstance("0123456789."));
         address.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         body.addView(address);
-        digit=new CheckBox(this); digit.setText("Instead classify one synthetic digit offline (tiny built-in model)"); body.addView(digit);
+        sizes=new Spinner(this);
+        sizes.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,
+            new String[]{"4 MiB · start here","8 MiB","16 MiB","32 MiB","64 MiB"}));
+        body.addView(sizes);
         start=button("Connect for this task",v->begin());
         status=text("Ready · Android 10+\nLeaving this screen stops the test.",15);
         status.setTypeface(Typeface.MONOSPACE);
@@ -59,14 +63,14 @@ public final class Main extends Activity {
         Session s=current; current=null;
         if(s!=null){s.gate.countDown(); try{s.raw.close();}catch(IOException ignored){}}
         status.setText(msg); accept.setVisibility(View.GONE); stop.setVisibility(View.GONE);
-        start.setEnabled(true); digit.setEnabled(true); address.setEnabled(true);
+        start.setEnabled(true); sizes.setEnabled(true); address.setEnabled(true);
     }
     void begin(){
         String ip=address.getText().toString().trim();
         if(!ip.matches("([0-9]{1,3}\\.){3}[0-9]{1,3}")){status.setText("Enter a numeric Wi-Fi IPv4 address.");return;}
-        Session s=new Session(ip,digit.isChecked()); current=s;
+        Session s=new Session(ip,OPTIONS[sizes.getSelectedItemPosition()]); current=s;
         getSystemService(android.view.inputmethod.InputMethodManager.class).hideSoftInputFromWindow(address.getWindowToken(),0);
-        start.setEnabled(false); digit.setEnabled(false); address.setEnabled(false);
+        start.setEnabled(false); sizes.setEnabled(false); address.setEnabled(false);
         stop.setVisibility(View.VISIBLE); status.setText("Checking Wi-Fi and available resources…");
         status.postDelayed(()->{if(current==s)finishSession("Timed out. Restart both devices’ tests.");},100000);
         new Thread(s,"one-task").start();
@@ -76,17 +80,22 @@ public final class Main extends Activity {
         final CountDownLatch gate=new CountDownLatch(1);
         volatile boolean ok,waiting;
         final String ip;
-        final boolean model;
+        final int size;
+        long available;
         Network wifi;
         InetAddress dest;
         String problem="Check Wi-Fi, laptop address and subnet. Disable VPN for this test.";
-        Session(String ip,boolean model){this.ip=ip;this.model=model;}
+        Session(String ip,int size){this.ip=ip;this.size=size;}
+        public long available(){return available;}
+        public void progress(int step){
+            post(()->status.setText(size+" MiB held on phone · pass "+step+" / 3"));
+        }
         void post(Runnable r){runOnUiThread(()->{if(current==this)r.run();});}
         public boolean compare(String hash){
             problem="Pairing cancelled or expired.";
             waiting=true;
             post(()->{
-                status.setText("Compare with the laptop\n"+hash.replaceAll("(.{4})","$1 ").trim());
+                status.setText("Allow "+size+" MiB? Compare all groups\n"+hash.replaceAll("(.{4})","$1 ").trim());
                 accept.setVisibility(View.VISIBLE);
             });
             try{return gate.await(40,TimeUnit.SECONDS)&&ok&&current==this;}
@@ -111,9 +120,11 @@ public final class Main extends Activity {
             ActivityManager.MemoryInfo mem=new ActivityManager.MemoryInfo();
             getSystemService(ActivityManager.class).getMemoryInfo(mem);
             int battery=getSystemService(BatteryManager.class).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
-            if(mem.lowMemory || mem.availMem<256L*1024*1024 || battery<15 || battery>100 ||
+            available=mem.availMem;
+            long required=Math.max(384L*Worker.M,mem.threshold+128L*Worker.M)+size*2L*Worker.M;
+            if(mem.lowMemory || mem.availMem<required || battery<20 || battery>100 ||
                 getSystemService(PowerManager.class).getCurrentThermalStatus()>=PowerManager.THERMAL_STATUS_MODERATE){
-                problem="Paused for safety. Require cool phone, ≥15% battery and ≥256 MiB free.";throw new IOException();
+                problem="Safety stop. Need cool phone and ≥20% battery. Available "+available/Worker.M+" MiB, need "+required/Worker.M+" MiB.";throw new IOException();
             }
         }
         public void run(){
@@ -124,9 +135,10 @@ public final class Main extends Activity {
                 guard();
                 wifi.bindSocket(raw);
                 problem="Connection failed. Check laptop, private firewall and both clocks.";
-                String msg=Worker.run(raw,dest,model,this);
+                String msg=Worker.run(raw,dest,size,this);
                 post(()->finishSession(msg));
-            }catch(Exception e){post(()->finishSession(problem));}
+            }catch(OutOfMemoryError | Worker.Pressure e){post(()->finishSession("Heap limit. Close apps or choose a smaller block."));}
+            catch(Exception e){post(()->finishSession(problem));}
             finally{try{raw.close();}catch(IOException ignored){}}
         }
     }

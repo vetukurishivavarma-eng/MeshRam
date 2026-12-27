@@ -27,4 +27,4 @@ lines=['@echo off','setlocal DisableDelayedExpansion',
        '"%runner%" -3.12 -I -c "'+command+'" "%~f0"',
        'set "rc=%errorlevel%"','pause','exit /b %rc%',':LAN_DATA']
 payload=base64.b64encode(data).decode()
-Path("MeshRAM-LAN.cmd").write_bytes(("\r\n".join(lines+[payload[i:i+120] for i in range(0,len(payload),120)])+"\r\n").encode())
+Path("MeshRAM-Offload.cmd").write_bytes(("\r\n".join(lines+[payload[i:i+120] for i in range(0,len(payload),120)])+"\r\n").encode())

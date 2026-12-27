@@ -19,7 +19,7 @@ def guard():
 if sys.platform!="win32" or platform.machine().lower()!="amd64" or sys.version_info[:2]!=(3,12) or sys.maxsize<2**32 or ctypes.windll.shell32.IsUserAnAdmin():
     sys.exit("Use Windows x64 with non-admin Python 3.12.")
 guard()
-print("One-shot MeshRAM LAN coordinator. No service or model. Ctrl+C to stop.")
+print("MeshRAM Offload | One three-pass layer test. No service. Ctrl+C to stop.")
 print("Offline setup extracts four hash-checked Python wheels to a temporary directory.")
 print("Only the local Wi-Fi connection is used for pairing and compute.")
 if input("Type SETUP to continue: ")!="SETUP":
