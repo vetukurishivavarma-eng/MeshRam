@@ -103,3 +103,15 @@ def test_local_ceiling(tmp_path):
     w.portal_cap=1
     with pytest.raises(ValueError):
         w.set_policy(w.policy | {"max_ram_gb":2,"max_cpu_pct":50})
+
+
+def test_idle_agents_cannot_extend_room(service,monkeypatch):
+    host,guest,a,b=pair(service)
+    assert service("download",host).status_code==403
+    now=portal.clock()
+    monkeypatch.setattr(portal,"clock",lambda:now+250)
+    assert service("view",host,active=True).is_success
+    assert service("view",guest,active=False).is_success
+    assert service("beat",b).is_success
+    monkeypatch.setattr(portal,"clock",lambda:now+331)
+    assert service("beat",a).status_code==403

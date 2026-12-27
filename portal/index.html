@@ -18,12 +18,12 @@
 <button id="submit">Create private room →</button>
 </form>
 <aside><small>BEFORE YOU CONNECT</small><h2>Each laptop needs an agent.</h2><p>Use a private Windows x64 account with Python 3.12. Review the launcher and verify its SHA256 before opening it. No administrator access or auto-start.</p>
-<p>The host and guest each download the agent from inside the approved room.</p>
-<p id="hash"></p><p>Download after approval. Close the agent with Ctrl+C. Delete its MeshRAM-Alpha folder to uninstall.</p></aside></section></div>
+<p>Get MeshRAM.cmd privately from the coordinator. Both people must interact with this tab every five minutes or the room closes.</p>
+<p id="hash"></p><p>Start after approval. Close the agent with Ctrl+C. Delete its MeshRAM-Alpha folder to uninstall.</p></aside></section></div>
 <div id="live" hidden><h1 id="heading">Private room</h1><p id="info"></p>
-<article id="downloadBox" hidden><button id="download">Download Windows launcher ↓</button>
+<article id="downloadBox" hidden><strong>Verify your separate MeshRAM.cmd file with Get-FileHash</strong>
 <p>Requires Windows x64 and Python 3.12. Verify SHA256 before opening. Use the official Python launcher. Never bypass Windows security warnings.</p>
-<p id="digest"></p></article><article id="handoff"><label for="code" id="codeLabel"></label><textarea id="code" rows="3" readonly></textarea><button id="copy">Copy</button><p id="help"></p></article>
+<p id="digest">SHA256 d2a2ef81c796689164eacf1b204c79aa6ad3512d0879a398851da35a0c1abbc4</p></article><article id="handoff"><label for="code" id="codeLabel"></label><textarea id="code" rows="3" readonly></textarea><button id="copy">Copy</button><p id="help"></p></article>
 <form id="approval" hidden><label for="pin">Enter the six digits your guest reads over a separate call</label><input id="pin" pattern="[0-9]{6}" maxlength="6" required><button>Approve guest</button></form>
 <p>After both agents connect, the host opens <strong>127.0.0.1:7860</strong> locally, checks the worker fingerprint and approves. Confirm any model download in the host terminal. Select <strong>512 context</strong> for deploy and benchmark. The guest controls sharing at <strong>127.0.0.1:7870</strong>.</p>
 <section id="cards"><article id="host"></article><article id="guest"></article></section>

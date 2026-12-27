@@ -55,11 +55,11 @@ try:
         host.click("#approval button")
         for page in (host, guest):
             expect(page.locator("#codeLabel")).to_have_text("Your one-use agent ticket",timeout=10000)
-        with guest.expect_download(timeout=8000) as downloaded:
-            guest.click("#download")
-        assert downloaded.value.suggested_filename=="MeshRAM.cmd"
+        import hashlib
         from pathlib import Path
-        assert Path(downloaded.value.path()).read_bytes()==Path("portal/MeshRAM.cmd").read_bytes()
+        digest=hashlib.sha256(Path("portal/MeshRAM.cmd").read_bytes()).hexdigest()
+        expect(guest.locator("#digest")).to_contain_text(digest)
+        assert httpx.get(url+"/assets/MeshRAM.cmd",trust_env=False).status_code==404
         a=agent(host.input_value("#code"))
         aid=capture(a,"voice: ([a-f0-9]{32})")
         b=agent(guest.input_value("#code"))

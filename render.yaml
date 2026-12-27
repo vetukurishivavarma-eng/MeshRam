@@ -5,13 +5,11 @@ services:
     plan: free
     branch: mesh-portal-alpha
     autoDeployTrigger: "off"
-    buildCommand: pip install -r portal/requirements.txt && npm --prefix web ci --ignore-scripts --no-audit && npm --prefix web run build && python scripts/build_portal.py
+    buildCommand: pip install -r portal/requirements.txt
     startCommand: python -m uvicorn meshram.portal:app --host 0.0.0.0 --port $PORT --workers 1 --no-access-log --limit-concurrency 32
     healthCheckPath: /health
     envVars:
       - key: PYTHON_VERSION
         value: "3.12.12"
-      - key: NODE_VERSION
-        value: "22.22.0"
       - key: MESH_PORTAL_KEY
         generateValue: true

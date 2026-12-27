@@ -40,10 +40,15 @@ function end(message){
  clearTimeout(timer);session=secret=invite=pin=last='';$('code').value='';$('pin').value='';
  $('live').hidden=true;$('error').textContent=message+' Reload to start again.';
 }
+let activity=Date.now(), reported=0;
+for(const event of ['pointerdown','keydown','scroll']) document.addEventListener(event,()=>{activity=Date.now()});
 async function refresh(){
  clearTimeout(timer);
  try{
-  const r=await api('view');
+  if(Date.now()-activity>=300000)return end('Idle for five minutes. Room access expired.');
+  const observed=activity;
+  const r=await api('view',{active:observed!==reported});
+  reported=observed;
   if(!session)return;
   $('error').textContent='';
   const host=r.role==='host', [name,,,traffic]=sizes[r.target];
@@ -61,7 +66,7 @@ async function refresh(){
   }
   for(const role of ['host','guest'])card(role,r.samples[role]);
  }catch(e){if(e.message.startsWith('Invalid'))return end(e.message);for(const role of ['host','guest'])card(role);$('error').textContent='Connection interrupted. Retrying…'}
- if(session)timer=setTimeout(refresh,4000);
+ if(session)timer=setTimeout(refresh,Date.now()-activity>60000?15000:4000);
 }
 $('setup').onsubmit=async e=>{
  e.preventDefault();$('submit').disabled=true;
@@ -77,16 +82,3 @@ $('setup').onsubmit=async e=>{
 $('approval').onsubmit=async e=>{e.preventDefault();try{await api('approve',{confirm:$('pin').value});$('pin').value='';await refresh()}catch(e){$('error').textContent=e.message}};
 $('close').onclick=async()=>{try{await api('close');end('Room closed.')}catch(e){$('error').textContent=e.message}};
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('code').value);$('copy').textContent='Copied';setTimeout(()=>$('copy').textContent='Copy',1800)}catch{$('code').select()}};
-fetch('/checksum').then(r=>r.json()).then(v=>$('digest').textContent=$('hash').textContent='SHA256 '+v.sha256).catch(()=>$('hash').textContent='Launcher unavailable');
-$('download').onclick=async()=>{
- $('download').disabled=true;
- try{
-  const r=await fetch('/api/download',{method:'POST',headers:{Authorization:'Bearer '+session,'Content-Type':'application/json'},body:'{}',redirect:'error'});
-  if(!r.ok)throw Error('Download refused. Check room approval and download limit.');
-  const file=await r.blob();
-  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await file.arrayBuffer())),x=>x.toString(16).padStart(2,'0')).join('');
-  if($('digest').textContent!=='SHA256 '+hash)throw Error('Download verification failed');
-  const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download='MeshRAM.cmd';a.click();
-  setTimeout(()=>URL.revokeObjectURL(a.href),30000);
- }catch(e){$('error').textContent=e.message}finally{$('download').disabled=false}
-};

@@ -57,7 +57,7 @@ def asset(name: str):
 
 
 def authorize(token, now):
-    rooms[:] = [r for r in rooms if r["expiry"] > now]
+    rooms[:] = [r for r in rooms if min(r["expiry"], *r["leases"].values()) > now]
     for room in rooms:
         for scope, value in room["keys"].items():
             if hmac.compare_digest(value, token):
@@ -107,12 +107,12 @@ async def api(action: str, request: Request):
     if action == "create":
         admin = os.getenv("MESH_PORTAL_KEY","")
         check(len(admin) >= 32 and admin.isascii() and hmac.compare_digest(admin, token))
-        rooms[:] = [r for r in rooms if r["expiry"] > now]
+        rooms[:] = [r for r in rooms if min(r["expiry"], *r["leases"].values()) > now]
         check(len(rooms) < 6, 429)
         check(data.get("target") in tuple(TARGETS), 400)
         check(device(data)["cap"] >= TARGETS[data["target"]]["host"], 400)
         keys = {"host":key(), "join":secrets.token_urlsafe(18)}
-        room = dict(keys=keys, expiry=now+600, target=data["target"], host=device(data),
+        room = dict(keys=keys, leases={"host":now+330}, expiry=now+600, target=data["target"], host=device(data),
                     approved=False, signals={}, seen={}, samples={})
         rooms.append(room)
         return {"session":keys["host"], "invite":keys["join"]}
@@ -121,6 +121,7 @@ async def api(action: str, request: Request):
     if action == "join" and scope == "join":
         check(device(data)["cap"] >= TARGETS[room["target"]]["guest"], 400)
         room["guest"] = device(data)
+        room["leases"]["guest"] = now+330
         del keys["join"]
         keys["guest"] = key()
         room["confirm"] = f"{secrets.randbelow(1000000):06}"
@@ -133,23 +134,18 @@ async def api(action: str, request: Request):
         if data.get("confirm") != room.pop("confirm"):
             rooms.remove(room)
             raise HTTPException(403)
-        room.update(approved=True, expiry=now+3600)
+        room.update(approved=True, expiry=now+1800)
         for role in roles:
             keys["ticket-"+role] = key()
         return {"ok":True}
     if action == "view" and scope in roles:
+        if data.get("active") is True:
+            room["leases"][scope] = now+330
         samples = {k:v for k,v in room["samples"].items() if now-room["seen"][k] <= 15}
         return dict(approved=room["approved"], joined="guest" in room, role=scope,
                     remaining=int(room["expiry"]-now), target=room["target"], samples=samples,
                     cap=room[scope]["cap"], ticket=keys.get("ticket-"+scope))
     check(room["approved"])
-    if action == "download" and scope in roles:
-        slot = "downloads-"+scope
-        check(room.get(slot,0) < 3,429)
-        file = ROOT/"portal/MeshRAM.cmd"
-        check(file.is_file(),404)
-        room[slot] = room.get(slot,0)+1
-        return FileResponse(file, filename="MeshRAM.cmd", media_type="application/octet-stream")
     if action == "claim" and scope.startswith("ticket-"):
         role = scope[7:]
         del keys[scope]
@@ -177,11 +173,3 @@ async def api(action: str, request: Request):
             room["seen"][role] = now
         return {"ok":True}
     raise HTTPException(403)
-
-
-@app.get("/checksum")
-def checksum():
-    import hashlib
-    path = ROOT / "portal/MeshRAM.cmd"
-    check(path.is_file(),404)
-    return {"sha256":hashlib.sha256(path.read_bytes()).hexdigest()}
