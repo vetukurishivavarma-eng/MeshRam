@@ -2,7 +2,7 @@
 import datetime
 import sys
 import ctypes
-from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+import hashlib,json
 import ipaddress
 import secrets
 import socket
@@ -16,10 +16,8 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes,serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-PORT=48571
+PORT=48572
 RANGES=[ipaddress.ip_network(v) for v in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16")]
-PATTERNS=("1111110","0110000","1101101","1111001","0110011",
-          "1011011","1011111","1110000","1111111","1111011")
 
 
 def context(addr):
@@ -77,61 +75,93 @@ def host_sample():
     return rss,available
 
 
-def verify(seed,size,samples,results):
-    # Stream one row. Each input coefficient covers a run of 256 features.
-    stream=Cipher(algorithms.AES(seed),modes.CTR(bytes(16))).encryptor()
-    zeros=bytes(4096)
-    for row in range(size*256):
-        if row%1024==0:
-            samples.append(host_sample())
-        weights=stream.update(zeros)
-        partial=[sum(weights[k:k+256])-32768 for k in range(0,4096,256)]
-        for x,output in results:
-            expected=max(0,sum(a*b for a,b in zip(x,partial)))
-            if struct.unpack_from(">i",output,row*4)[0]!=expected:
-                raise ValueError("layer mismatch")
+HOST_HASH="50ef91f60bc950e7ac8d7a7671f9a755dd9629a407ce76158193d1ada0a21fc4"
+EXPECTED=[665,436,253,1838,8180,3365,14176,30,2306,4161,281,253,2066,2291,351,874]
 
 
-def offload(s,size,show):
-    samples=[host_sample()]
-    seed=secrets.token_bytes(16)
-    start=time.perf_counter_ns()
-    s.sendall(seed)
-    allocated,initial,free=struct.unpack(">IQQ",read(s,20))
-    if allocated!=size*M:
-        raise ValueError("wrong allocation")
-    show(f"Phone reports {allocated:,} weight bytes allocated in {(time.perf_counter_ns()-start)/1e6:.1f} ms including network")
-    show(f"Before allocation: phone heap {initial/M:.1f} MiB, phone free {free/M:.1f} MiB")
-    results=[]
-    for i in range(3):
-        if i:
-            time.sleep(1)
-        samples.append(host_sample())
-        x=bytes(secrets.randbelow(8)+1 for _ in range(16))
-        label=secrets.randbelow(10)
-        features=bytes((90 if bit=="1" else 0)+secrets.randbelow(11) for bit in PATTERNS[label])
-        start=time.perf_counter_ns()
-        s.sendall(x+features)
-        packet=read(s,68+size*1024)
-        elapsed=(time.perf_counter_ns()-start)/1e6
-        ns,heap,avail,held=struct.unpack_from(">QQQI",packet)
-        if held!=allocated or heap<held or ns>12_000_000_000:
-            raise ValueError("invalid sample")
-        logits=struct.unpack_from(">10i",packet,len(packet)-40)
-        if max(range(10),key=logits.__getitem__)!=label:
-            raise ValueError("digit mismatch")
-        results.append((x,packet[28:-40]))
-        show(f"Pass {i+1}: held {held:,} B | phone heap {heap/M:.1f} MiB | free {avail/M:.1f} MiB | phone {ns/1e6:.2f} ms | round trip {elapsed:.2f} ms | digit {label}")
-    start=time.perf_counter_ns()
-    verify(seed,size,samples,results)
-    samples.append(host_sample())
-    show(f"Streamed verification {(time.perf_counter_ns()-start)/1e6:.1f} ms | laptop coordinator RSS start {samples[0][0]/M:.1f} MiB, sampled peak {max(r for r,_ in samples)/M:.1f} MiB | lowest free {min(f for _,f in samples)/M:.1f} MiB")
+def check_file(path):
+    if not path.is_file() or path.stat().st_size!=129572792:
+        raise ValueError("Put Story-Windows.bin beside the CMD. Check file size.")
+    with path.open("rb") as f:
+        if hashlib.file_digest(f,"sha256").hexdigest()!=HOST_HASH:
+            raise ValueError("wrong shard")
+
+
+def decode(path,ids):
+    with path.open("rb") as f:
+        f.seek(30536+127426176)
+        vocab=json.loads(f.read(2104556))["model"]["vocab"]
+    chars=list(range(33,127))+list(range(161,173))+list(range(174,256))
+    inverse={chr(c):c for c in chars}
+    inverse.update({chr(256+i):c for i,c in enumerate(c for c in range(256) if c not in chars)})
+    tokens={n:t for t,n in vocab.items() if n in ids}
+    return bytes(inverse[c] for i in ids for c in tokens[i]).decode("utf8")
+
+
+def safe(load=False):
+    sample=host_sample()
+    if sample[1]<(1100 if load else 768)*M or sample[0]>448*M:
+        raise ValueError("memory guard")
+    if not load and sample[1]<896*M:
+        for _ in range(12):
+            time.sleep(.25)
+            sample=host_sample()
+            if sample[1]<768*M:
+                raise ValueError("memory guard")
+            if sample[1]>=960*M:
+                return sample
+        raise ValueError("memory pause expired")
+    return sample
+
+
+def offload(s,path,show):
+    import numpy as np
+    from model import Decoder,IDS,STEPS,PROMPT
+    check_file(path)
+    samples=[safe(True)]
+    start=time.perf_counter()
+    s.sendall(bytes([4]))
+    decoder=Decoder(None,0,10,shard=path)
+    if read(s,1)!=bytes([4]):
+        raise ValueError("worker not ready")
+    samples.append(safe())
+    show(f"Both shards ready in {time.perf_counter()-start:.2f} s. Prompt: {PROMPT}")
+    output=[]
+    stamps=[]
+    phone=[]
+    start=time.perf_counter()
+    for step in range(STEPS):
+        samples.append(safe())
+        x=decoder.forward(decoder.embed(IDS[step] if step<len(IDS) else output[-1]))
+        sent=time.perf_counter()
+        s.sendall(x.astype("<f4",copy=False).tobytes())
+        data=read(s,2328)
+        now=time.perf_counter()
+        elapsed,heap,available=struct.unpack_from(">QQQ",data)
+        if elapsed>15_000_000_000:
+            raise ValueError("invalid timing")
+        phone.append((elapsed/1e6,heap/M,available/M,(now-sent)*1000))
+        y=np.frombuffer(data,dtype="<f4",offset=24)
+        if not np.isfinite(y).all() or np.max(np.abs(y))>1e5:
+            raise ValueError("bad activation")
+        if step>=len(IDS)-1:
+            token=decoder.greedy(y)
+            if token!=EXPECTED[len(output)]:
+                raise ValueError("reference mismatch")
+            output.append(token)
+            stamps.append(time.perf_counter())
+            show(f"Token {len(output)}/16 | ID {token}")
+    text=decode(path,IDS+output)
+    samples.append(safe())
     s.sendall(bytes([1]))
-    show(f"VERIFIED {3*size*256:,} layer outputs and 3 digit labels | application bytes 86 sent, {27+3*(68+size*1024)} received")
-    show("One session complete. Restart the CMD for each new test. No Windows memory added.")
+    show(f"VERIFIED 16/16 tokens | {text}")
+    show(f"First token {(stamps[0]-start)*1000:.1f} ms | decode {15/(stamps[-1]-stamps[0]):.2f} tokens/s | mean exchange {sum(p[3] for p in phone)/20:.1f} ms")
+    show(f"Coordinator sampled peak RSS {max(p[0] for p in samples)/M:.1f} MiB | min available {min(p[1] for p in samples)/M:.1f} MiB")
+    show(f"Worker sampled heap {max(p[1] for p in phone):.1f} MiB plus 135.0 MiB file mapping | min available {min(p[2] for p in phone):.1f} MiB | compute {sum(p[0] for p in phone)/1000:.2f} s")
+    show("Application bytes 46,082 sent and 46,568 received. Restart CMD for another run.")
 
 
-def serve(addr,ask=input,show=print):
+def serve(addr,path,ask=input,show=print):
     ctx,fp=context(addr)
     with socket.socket() as listener:
         if hasattr(socket,"SO_EXCLUSIVEADDRUSE"):
@@ -153,20 +183,20 @@ def serve(addr,ask=input,show=print):
                     s.shutdown(socket.SHUT_RDWR)
                 except OSError:
                     pass
-            limit=threading.Timer(100,abort)
+            limit=threading.Timer(165,abort)
             limit.daemon=True
             limit.start()
             try:
                 mode=read(s,1)[0]
                 code=read(s,6)
-                if mode not in (4,8,16,32,64) or not code.isdigit():
+                if mode!=4 or not code.isdigit():
                     raise ValueError("bad request")
-                show(f"Phone {peer} requests three passes on {mode} MiB of phone weights plus three synthetic digit predictions.")
+                show(f"Phone {peer} requests one SmolLM2-135M run (16 tokens, phone layers 10-29).")
                 answer=ask("Approve by entering the six digits on YOUR phone within 40 seconds, or Enter to cancel: ")
                 if not secrets.compare_digest(answer.encode(),code):
                     raise ValueError("rejected")
                 s.settimeout(15)
-                offload(s,mode,show)
+                offload(s,path,show)
             finally:
                 limit.cancel()
 
@@ -178,7 +208,11 @@ if __name__=="__main__":
         addr=ipaddress.IPv4Address(input("Laptop Wi-Fi IPv4: ").strip())
         if not any(addr in net for net in RANGES):
             raise ValueError("private IPv4 only")
-        host_sample()
-        serve(addr)
-    except (OSError,EOFError,KeyboardInterrupt,ValueError):
+        path=Path(sys.argv[1])
+        check_file(path)
+        safe(True)
+        serve(addr,path)
+    except ValueError as e:
+        raise SystemExit("Stopped: "+str(e))
+    except (OSError,EOFError,KeyboardInterrupt):
         raise SystemExit("Stopped or unverified. Check Wi-Fi address, private firewall, pairing and time limits.")

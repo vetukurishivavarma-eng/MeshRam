@@ -32,13 +32,13 @@ def norm(x,weight):
 
 
 class Decoder:
-    def __init__(self,root,start,end):
+    def __init__(self,root,start,end,shard=None):
         self.layers=range(start,end)
         self.position=0
         self.weights={}
         self.cache=np.empty((end-start,2,3,STEPS,64),dtype=np.float32)
         self.freq=np.float32(100000)**(-np.arange(32,dtype=np.float32)/32)
-        with (Path(root)/"model.safetensors").open("rb") as f:
+        with (shard if shard else Path(root)/"model.safetensors").open("rb") as f:
             n=int.from_bytes(f.read(8),"little")
             if n!=30528:
                 raise ValueError("Wrong header")

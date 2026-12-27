@@ -12,6 +12,7 @@ final class Worker {
         boolean compare(String fingerprint);
         void code(String digits);
         long available();
+        void boundary() throws IOException;
         void progress(int pass);
         void guard() throws IOException;
     }
@@ -30,97 +31,37 @@ final class Worker {
         Runtime r=Runtime.getRuntime();
         return r.totalMemory()-r.freeMemory();
     }
-    static void budget(int size,int made) throws Pressure {
-        long max=Runtime.getRuntime().maxMemory();
-        if(size>max/(4*M) || max-heap()<(size-made)*1L*M+Math.max(32L*M,max/4))throw new Pressure();
-    }
-    static int[] logits(byte[] x){
-        int[] scores=new int[10];
-        for(int i=0;i<10;i++){
-            scores[i]=100*Digits.W[8*i+7];
-            for(int j=0;j<7;j++) scores[i]+=Digits.W[8*i+j]*(x[j]&255);
-        }
-        return scores;
-    }
-    static String test(SSLSocket tls,DataInputStream in,DataOutputStream out,int size,UI ui) throws Exception {
-        byte[] seed=new byte[16];
-        in.readFully(seed);
-        tls.setSoTimeout(5000);
-        ui.guard();
-        budget(size,0);
-        long initial=heap(),free=ui.available();
-        final int chunk=M/4;
-        byte[][] blocks=new byte[size*4][];
-        long total=0;
-        int bytes=0;
-        java.util.Timer timeout=new java.util.Timer(true);
-        timeout.schedule(new java.util.TimerTask(){
-            public void run(){try{tls.close();}catch(IOException ignored){}}
-        },20000);
-        try {
-            // Public reproducible synthetic weights. This seed is unrelated to TLS.
-            javax.crypto.Cipher stream=javax.crypto.Cipher.getInstance("AES/CTR/NoPadding");
-            stream.init(javax.crypto.Cipher.ENCRYPT_MODE,new javax.crypto.spec.SecretKeySpec(seed,"AES"),
-                        new javax.crypto.spec.IvParameterSpec(new byte[16]));
-            byte[] zeros=new byte[16384];
-            for(int i=0;i<blocks.length;i++){
-                if(tls.isClosed())throw new IOException();
-                if(i%4==0)ui.guard();
-                budget(size,i/4);
-                blocks[i]=new byte[chunk];
-                for(int k=0;k<chunk;k+=zeros.length)
-                    if(stream.update(zeros,0,zeros.length,blocks[i],k)!=zeros.length) throw new IOException();
-                bytes+=blocks[i].length;
-            }
-            ui.guard();
-            budget(size,size);
-            out.writeInt(bytes); out.writeLong(initial); out.writeLong(free); out.flush();
-            for(int pass=1;pass<=3;pass++){
-                byte[] x=new byte[23];
-                in.readFully(x);
-                for(int i=0;i<x.length;i++) if(x[i]<0 || x[i]>(i<16?8:100)) throw new IOException();
-                ui.progress(pass);
-                int retained=0;
-                int[] result=new int[size*256];
-                long start=System.nanoTime();
-                for(int i=0;i<blocks.length;i++){
-                    if(tls.isClosed())throw new IOException();
-                    if(i%4==0)ui.guard();
-                    budget(size,size);
-                    byte[] weights=blocks[i];
-                    retained+=weights.length;
-                    for(int row=0;row<64;row++){
-                        int y=0,offset=row*4096;
-                        for(int tile=0;tile<16;tile++){
-                            int sum=0;
-                            for(int k=0;k<256;k++) sum+=(weights[offset++]&255)-128;
-                            y+=x[tile]*sum;
-                        }
-                        result[i*64+row]=Math.max(0,y);
-                    }
-                }
-                int[] scores=logits(java.util.Arrays.copyOfRange(x,16,23));
-                long elapsed=System.nanoTime()-start;
-                total+=elapsed;
-                ui.guard();
-                java.nio.ByteBuffer buf=java.nio.ByteBuffer.allocate(68+result.length*4);
-                buf.putLong(elapsed).putLong(heap()).putLong(ui.available()).putInt(retained);
-                for(int y:result)buf.putInt(y);
-                for(int v:scores)buf.putInt(v);
-                out.write(buf.array());out.flush();
-            }
-        } finally {
-            java.util.Arrays.fill(blocks,null);
-            timeout.cancel();
-        }
+    static String test(SSLSocket tls,DataInputStream in,DataOutputStream out,File file,UI ui) throws Exception {
+        if(in.readUnsignedByte()!=4)throw new IOException();
         tls.setSoTimeout(15000);
+        ui.guard();
+        Story model=new Story(file,()->{if(tls.isClosed()) throw new IOException();});
+        ui.guard();
+        out.writeByte(4);out.flush();
+        float[] x=new float[Story.N];
+        byte[] packet=new byte[Story.N*4];
+        java.nio.FloatBuffer floats=java.nio.ByteBuffer.wrap(packet).order(java.nio.ByteOrder.LITTLE_ENDIAN).asFloatBuffer();
+        long total=0;
+        for(int step=0;step<Story.T;step++){
+            in.readFully(packet);
+            floats.rewind();floats.get(x);
+            for(float f:x)if(!Float.isFinite(f)||Math.abs(f)>100000)throw new IOException();
+            ui.boundary();
+            ui.progress(step+1);
+            long start=System.nanoTime();
+            model.forward(x,ui::guard);
+            long elapsed=System.nanoTime()-start;
+            total+=elapsed;
+            floats.rewind();floats.put(x);
+            out.writeLong(elapsed);out.writeLong(heap());out.writeLong(ui.available());
+            out.write(packet);out.flush();
+        }
         if(in.readUnsignedByte()!=1)throw new IOException();
-        return String.format(Locale.US,"Laptop verified 3 passes · %d MiB reused%n%.2f ms phone total%nWeights released · run laptop again for a new session",size,total/1e6);
+        return String.format(Locale.US,"Laptop verified all 16 tokens%nPhone total %.2f s · session ended",total/1e9);
     }
-    static String run(Socket socket, InetAddress host, int size, UI ui) throws Exception {
-        if(size<4 || size>64 || Integer.bitCount(size)!=1)throw new IOException();
-        budget(size,0);
-        socket.connect(new InetSocketAddress(host,48571),5000);
+    static String run(Socket socket, InetAddress host, File file, UI ui) throws Exception {
+        ui.guard();
+        socket.connect(new InetSocketAddress(host,48572),5000);
         socket.setSoTimeout(45000);
         SSLContext ctx=SSLContext.getInstance("TLSv1.3");
         ctx.init(null,new TrustManager[]{new X509TrustManager(){
@@ -138,7 +79,7 @@ final class Worker {
                 }catch(GeneralSecurityException e){throw new CertificateException(e);}
             }
         }},null);
-        try(SSLSocket tls=(SSLSocket)ctx.getSocketFactory().createSocket(socket,host.getHostAddress(),48571,true)){
+        try(SSLSocket tls=(SSLSocket)ctx.getSocketFactory().createSocket(socket,host.getHostAddress(),48572,true)){
             tls.setEnabledProtocols(new String[]{"TLSv1.3"});
             tls.setSoTimeout(45000);
             tls.startHandshake();
@@ -146,11 +87,11 @@ final class Worker {
             String code=String.format(Locale.US,"%06d",new SecureRandom().nextInt(1000000));
             DataOutputStream out=new DataOutputStream(tls.getOutputStream());
             DataInputStream in=new DataInputStream(tls.getInputStream());
-            out.writeByte(size);
+            out.writeByte(4);
             out.writeBytes(code);
             out.flush();
             ui.code(code);
-            return test(tls,in,out,size,ui);
+            return test(tls,in,out,file,ui);
         }
     }
 }

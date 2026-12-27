@@ -5,6 +5,7 @@ buf=io.BytesIO()
 with zipfile.ZipFile(buf,"w") as archive:
     for name in ("coordinator.py","windows.py","windows.lock"):
         archive.writestr(zipfile.ZipInfo(name),Path(name).read_bytes(),compress_type=zipfile.ZIP_DEFLATED)
+    archive.writestr(zipfile.ZipInfo("model.py"),Path("../lab/model.py").read_bytes(),compress_type=zipfile.ZIP_DEFLATED)
     for line in Path("windows.lock").read_text().splitlines():
         pin,sha=line.split(" --hash=sha256:")
         name,version=pin.split("==")
@@ -19,7 +20,7 @@ command=("import sys,io,pathlib,base64,hashlib,zipfile,tempfile,subprocess;"
          f"hashlib.sha256(b).hexdigest()=='{digest}' or sys.exit('Launcher corrupted');"
          "t=tempfile.TemporaryDirectory(prefix='MeshRAM-LAN-');"
          "zipfile.ZipFile(io.BytesIO(b)).extractall(t.name);"
-         "sys.exit(subprocess.call([sys.executable,'-I','windows.py'],cwd=t.name))")
+         "del b;sys.exit(subprocess.call([sys.executable,'-I','windows.py',str(pathlib.Path(sys.argv[1]).with_name('Story-Windows.bin'))],cwd=t.name))")
 lines=['@echo off','setlocal DisableDelayedExpansion',
        r'set "runner=%SystemRoot%\py.exe"',
        r'if not exist "%runner%" set "runner=%LOCALAPPDATA%\Programs\Python\Launcher\py.exe"',
@@ -27,4 +28,4 @@ lines=['@echo off','setlocal DisableDelayedExpansion',
        '"%runner%" -3.12 -I -c "'+command+'" "%~f0"',
        'set "rc=%errorlevel%"','pause','exit /b %rc%',':LAN_DATA']
 payload=base64.b64encode(data).decode()
-Path("MeshRAM-Offload.cmd").write_bytes(("\r\n".join(lines+[payload[i:i+120] for i in range(0,len(payload),120)])+"\r\n").encode())
+Path("MeshRAM-Story.cmd").write_bytes(("\r\n".join(lines+[payload[i:i+120] for i in range(0,len(payload),120)])+"\r\n").encode())
