@@ -119,6 +119,8 @@ class Worker:
     def set_policy(self, p):
         if self.private and p.get("tunnel_port") != 50053:
             raise ValueError("private worker tunnel port is fixed at 50053")
+        if hasattr(self,"portal_cap") and (p.get("max_ram_gb", 2)>self.portal_cap or p.get("allow_gpu") or p.get("max_cpu_pct",75)>50):
+            raise ValueError("Room limits cannot be raised")
         self.st.data["policy"] = policy.validate(p)
         self.st.save()
         self.event("owner updated contribution policy")
@@ -257,9 +259,12 @@ class Worker:
     async def _metrics_loop(self):
         while True:
             st = self.status()
+            if hasattr(self,"portal_cap"):
+                import platform, shutil
+                st.update(system=platform.system(),disk=shutil.disk_usage(self.dir).free)
             await self._send({"t": "metrics", "status": {k: st[k] for k in
                               ("snap", "memory", "policy", "paused", "task", "rpc_running", "tunnel",
-                               "gpu_backend", "cache_bytes", "name")}})
+                               "gpu_backend", "cache_bytes", "name", "system", "disk") if k in st}})
             await asyncio.sleep(2)
 
     async def _monitor(self):

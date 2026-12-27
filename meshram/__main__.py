@@ -84,6 +84,12 @@ def _server(app, host, port, **kw):
 async def run_coordinator(a):
     d = a.data or os.path.join(HOME, "coordinator")
     c = coord_mod.Coordinator(d, node_port=a.port)
+    if hasattr(a,"portal"):
+        from .agent import preflight
+        c.models_dir = os.path.join(d,"empty")
+        c.portal_file = None
+        c.portal_guard = lambda: preflight(c,a.target,False)
+        a.portal.app = c
     c.host_policy = policy.validate(_policy_overrides(a))
     print(f"\n  MeshRAM coordinator")
     print(f"  Dashboard:      http://127.0.0.1:{a.ui_port}   (this computer only)")
@@ -134,6 +140,9 @@ def register_local(c, w, port):
 async def run_worker(a):
     d = a.data or os.path.join(HOME, "worker")
     w = Worker(d, name=a.name, coordinator=a.coordinator, pair_code=a.code)
+    if hasattr(a,"portal"):
+        a.portal.app = w
+        w.portal_cap = a.max_ram_gb
     w.private = a.private
     _apply(w, _policy_overrides(a))
     s = w.status()

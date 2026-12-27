@@ -50,6 +50,10 @@ class LlmPipeline:
 
     async def start(self):
         try:
+            if self.state == "starting" and hasattr(self.c,"portal_guard"):
+                reason = self.c.portal_guard()
+                if reason:
+                    raise PermissionError(reason)
             owner = self.c.local_worker
             limits = owner.policy if owner else self.c.host_policy
             snap = hw.snapshot(self.c.temp)

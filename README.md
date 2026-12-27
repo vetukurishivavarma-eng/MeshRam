@@ -1,5 +1,6 @@
 # MeshRAM AI — computers that work together as one AI machine
 
+**[Private two-person portal · deployment and test guide](PORTAL.md)**
 **[Room invitations](START-HERE.txt)** · Create or join from Start.py. See [optional signaling](ROOMS.md) for short invitations.
 
 **[Private alpha setup for two trusted computers](PRIVATE-ALPHA.md)** · WebRTC, optional authenticated TURN, no VPN client. Local simulations only. Never expose native RPC.

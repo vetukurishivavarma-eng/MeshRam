@@ -241,6 +241,8 @@ class Coordinator:
 
     async def _maybe_replan(self, failed):
         """Retry only if the remaining nodes can actually hold the whole model."""
+        if hasattr(self, "portal_guard"):
+            return
         if failed.native or getattr(failed, "replanned", False) or self.bench_job:
             return
         await asyncio.sleep(3)
@@ -307,6 +309,8 @@ class Coordinator:
     def models(self):
         out = []
         for p in sorted(glob.glob(os.path.join(self.models_dir, "*.gguf"))):
+            if hasattr(self,"portal_file") and os.path.basename(p)!=self.portal_file:
+                continue
             try:
                 m = gguf.read(p)
             except Exception as e:
@@ -318,6 +322,8 @@ class Coordinator:
         return out
 
     def model(self, file):
+        if hasattr(self,"portal_file") and file != self.portal_file:
+            raise HTTPException(403,"Select the verified room model")
         p = os.path.join(self.models_dir, os.path.basename(file))
         if not p.endswith(".gguf") or not os.path.exists(p):
             raise HTTPException(404, "model not found in models/ folder")
@@ -675,6 +681,8 @@ def admin_app(c: Coordinator):
 
     def _plan_args(j):
         ctx = int(j.get("ctx", 2048))
+        if hasattr(c,"portal_guard") and ctx != 512:
+            raise HTTPException(409,"Use 512 context for portal tests")
         if not 128 <= ctx <= 131072:
             raise HTTPException(400, "ctx out of range")
         strategy = j.get("strategy", "min-nodes")

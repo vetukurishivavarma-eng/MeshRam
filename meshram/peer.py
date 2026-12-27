@@ -199,6 +199,8 @@ async def run(a, signal=None, ready=None):
         path = "relay" if any("relay" in (p.local_candidate.type, p.remote_candidate.type) for p in pairs) else "direct"
         async with await asyncio.start_server(bridge.local, LOCAL, 50052 if offer else 17861):
             print("Connected", path, flush=True)
+            if signal is not None:
+                signal.path = path
             if ready:
                 ready.set()
             async with asyncio.timeout(a.minutes * 60):
