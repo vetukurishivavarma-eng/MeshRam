@@ -37,5 +37,6 @@ with subprocess.Popen([sys.executable,"-I","-m","pip","--isolated","install","--
             proc.kill()
 check(608,64)
 sys.path.insert(0,os.path.abspath("deps"))
+sys.path.insert(0,os.getcwd())
 import runpy
 runpy.run_path("link_test.py",run_name="__main__")

@@ -7,20 +7,39 @@ import httpx
 import pexpect
 from playwright.sync_api import sync_playwright, expect
 
+import json
+relay = os.environ.get("TEST_LOCAL_TURN")=="1"
 admin = secrets.token_urlsafe(32)
 url = "http://127.0.0.1:8819"
 python = os.environ.get("AGENT_PYTHON","python")
-server = subprocess.Popen([python,"-m","uvicorn","meshram.portal:app","--port","8819","--no-access-log"],
-                          env=dict(os.environ,MESH_PORTAL_KEY=admin))
+env=dict(os.environ,MESH_PORTAL_KEY=admin)
+env.pop("MESH_LINK_TURN",None)
+fixture=""
+if relay:
+    from tempfile import TemporaryDirectory
+    import atexit
+    tmp=TemporaryDirectory()
+    password=secrets.token_hex(16)
+    turn=subprocess.Popen(["turnserver","-n","--no-cli","--no-tls","--no-dtls","--allow-loopback-peers",
+        "-l","127.0.0.1","-L","127.0.0.1","-p","3479","-a","-u","testuser:"+password,
+        "-r","localhost","--total-quota=4","--no-stdout-log","--log-file="+tmp.name+"/turn.log",
+        "--pidfile="+tmp.name+"/turn.pid"],cwd=tmp.name,stdout=subprocess.DEVNULL)
+    atexit.register(turn.terminate)
+    time.sleep(1)
+    assert turn.poll() is None
+    test_url="turn:127.0.0.1:3479?transport=tcp"
+    fixture=f"from meshram import turn_config;turn_config.URLS={{{test_url!r}}};"
+    env["MESH_LINK_TURN"]=json.dumps(dict(urls=test_url,username="testuser",credential=password,expires_at=int(time.time())+600))
+server = subprocess.Popen([python,"-c",fixture+"import uvicorn;uvicorn.run('meshram.portal:app',port=8819,access_log=False)"],env=env)
 jobs = []
 
 
 def agent(ticket):
-    child = pexpect.spawn(python,["-u","-c",
+    child = pexpect.spawn(python,["-u","-c",fixture+
         "import aioice.ice as ice,runpy;ice.get_host_addresses=lambda **kw:['127.0.0.1'];"
         "from scripts import link_test as link;link.ORIGIN='http://127.0.0.1:8819';link.start()"],encoding="utf8",timeout=30,echo=False)
     jobs.append(child)
-    for prompt, answer in [("hidden",ticket),("Type GOOGLE","LOCAL")]:
+    for prompt, answer in [("hidden",ticket),("Type GOOGLE","TURN" if relay else "LOCAL")]:
         child.expect(prompt)
         child.sendline(answer)
     return child
@@ -57,7 +76,7 @@ try:
             expect(page.locator("#codeLabel")).to_have_text("Your one-use agent ticket",timeout=10000)
         import hashlib
         from pathlib import Path
-        digest=hashlib.sha256(Path("portal/MeshRAM-Link.cmd").read_bytes()).hexdigest()
+        digest=hashlib.sha256(Path("portal/MeshRAM-Link-TURN.cmd").read_bytes()).hexdigest()
         expect(guest.locator("#digest")).to_contain_text(digest)
         assert httpx.get(url+"/assets/MeshRAM.cmd",trust_env=False).status_code==404
         a=agent(host.input_value("#code"))
@@ -71,7 +90,9 @@ try:
         a.expect("Type MATCH")
         a.sendline("MATCH")
         for child in (a,b):
-            print(capture(child,r"(CONNECTION ONLY .*? MiB)"))
+            result=capture(child,r"(CONNECTION ONLY .*? MiB)")
+            assert ("relay" if relay else "direct") in result
+            print(result)
         for page in (host,guest):
             for selector in ("#host","#guest"):
                 expect(page.locator(selector)).to_contain_text("CONNECTED",timeout=15000)
@@ -91,3 +112,6 @@ finally:
             p.close(force=True)
     server.terminate()
     server.wait()
+    if relay:
+        turn.terminate()
+        turn.wait()

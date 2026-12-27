@@ -17,7 +17,7 @@ def build(link=False):
         for pattern in ("meshram/*.py","meshram/targets.json","scripts/setup.py",
                         "scripts/sha256.json","web/dist/**/*"):
             for f in ROOT.glob(pattern):
-                if f.is_file() and f.name != "portal.py":
+                if f.is_file() and f.name not in ("portal.py","turn_config.py"):
                     files[f.relative_to(ROOT).as_posix()] = f
         for path in ROOT.glob("web/node_modules/@fontsource*/*/LICENSE"):
             files["licenses/"+path.parent.name+".txt"] = path
@@ -25,6 +25,8 @@ def build(link=False):
             files[name] = ROOT/"scripts"/name
         if link:
             files = {n:ROOT/"scripts"/n for n in ("link_test.py","link_windows.py","link.lock")}
+            files["meshram/turn_config.py"] = ROOT/"meshram/turn_config.py"
+            files["meshram/__init__.py"] = ROOT/"meshram/__init__.py"
         for name, path in sorted(files.items()):
             archive.writestr(zipfile.ZipInfo(name),path.read_bytes(),compress_type=zipfile.ZIP_DEFLATED)
     data = buffer.getvalue()
@@ -43,7 +45,7 @@ def build(link=False):
              'if not exist "%runner%" (echo Install Python 3.12 with the official Python launcher first. & pause & exit /b 1)',
              '"%runner%" -3.12 -I -c "'+command+'" "%~f0"',
              'set "rc=%errorlevel%"','pause','exit /b %rc%',':MESH_PAYLOAD']
-    out = ROOT/("portal/MeshRAM-Link.cmd" if link else "portal/MeshRAM.cmd")
+    out = ROOT/("portal/MeshRAM-Link-TURN.cmd" if link else "portal/MeshRAM.cmd")
     out.write_bytes(("\r\n".join(lines+textwrap.wrap(base64.b64encode(data).decode(),120))+"\r\n").encode())
     print(hashlib.sha256(out.read_bytes()).hexdigest(),out.name)
 

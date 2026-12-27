@@ -138,3 +138,45 @@ def test_link_pressure(monkeypatch):
     monkeypatch.setattr(link.psutil,"virtual_memory",lambda:SimpleNamespace(available=511*link.M))
     with pytest.raises(link.Stop,match="511/512"):
         link.sample()
+
+
+def test_turn_authorization(service,monkeypatch):
+    import json
+    import time
+    monkeypatch.setattr(portal,"turn_owner",None)
+    now=int(time.time())
+    config=dict(urls="turns:standard.relay.metered.ca:443?transport=tcp",
+                username=secrets.token_hex(12),credential=secrets.token_hex(16),expires_at=now+600)
+    def set_config(**kwargs):
+        monkeypatch.setenv("MESH_LINK_TURN",json.dumps(config|kwargs))
+    set_config()
+    _,_,a,b=pair(service)
+    assert service("turn",a,consent=True).status_code==403
+
+    def create():
+        h=service("create",cap=0,consent=True,target="link").json()
+        g=service("join",h["invite"],cap=0,consent=True).json()
+        assert service("approve",h["session"],confirm=g["confirm"]).is_success
+        agents=[]
+        for role in (h,g):
+            assert service("turn",role["session"],consent=True).status_code==403
+            view=service("view",role["session"])
+            assert config["credential"] not in view.text
+            t=view.json()["ticket"]
+            assert service("turn",t,consent=True).status_code==403
+            agents.append(service("claim",t).json()["agent"])
+        return h["session"],*agents
+    h,a,b=create()
+    assert service("turn",a).status_code==403
+    for bad in (dict(urls="turn:localhost:443"),dict(expires_at=now+30),dict(expires_at=now+9999),
+                dict(credential=""),dict(apiKey="extra")):
+        set_config(**bad)
+        assert service("turn",a,consent=True).status_code==503
+    set_config()
+    for token in (a,b):
+        assert service("turn",token,consent=True).json()==config
+        assert service("turn",token,consent=True).status_code==403
+    service("close",h)
+    assert service("beat",a).status_code==403
+    _,other,_=create()
+    assert service("turn",other,consent=True).status_code==409

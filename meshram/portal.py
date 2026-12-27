@@ -1,4 +1,5 @@
 """Single-instance private portal. No proxy routes, agent commands or inference."""
+from . import turn_config
 import hmac
 import json
 import os
@@ -16,6 +17,7 @@ TARGETS = json.loads((ROOT / "meshram/targets.json").read_text())
 TARGETS["link"] = {"host":0,"guest":0}
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 rooms = []
+turn_owner = None
 hits = deque()
 roles = ("host", "guest")
 clock = time.monotonic
@@ -157,6 +159,19 @@ async def api(action: str, request: Request):
     check(scope.startswith("agent-"))
     role = scope[6:]
     other = "guest" if role == "host" else "host"
+    if action == "turn":
+        global turn_owner
+        check(room["target"] == "link" and data.get("consent") is True)
+        check(role not in room.get("issued",set()) and role not in room["signals"])
+        try:
+            config = json.loads(os.environ.get("MESH_LINK_TURN","null"))
+        except (ValueError,RecursionError):
+            config = None
+        check(turn_config.valid(config),503)
+        check(turn_owner is None or turn_owner == keys["host"],409)
+        turn_owner = keys["host"]
+        room.setdefault("issued",set()).add(role)
+        return config
     if action == "signal":
         message = data.get("message")
         check(isinstance(message,str) and re.fullmatch("[A-Za-z0-9_=-]{80,95000}", message), 400)
@@ -174,7 +189,7 @@ async def api(action: str, request: Request):
         if data:
             if room["target"] == "link":
                 check(set(data) == {"phase","path","os","available","rss","disk","peak","rtt"}
-                      and data["phase"] == "connected" and data["path"] == "direct",400)
+                      and data["phase"] == "connected" and data["path"] == ("relay" if role in room.get("issued",set()) else "direct"),400)
             room["samples"][role] = metrics(data)
             room["seen"][role] = now
         return {"ok":True}

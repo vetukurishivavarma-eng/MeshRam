@@ -64,9 +64,9 @@ async function refresh(){
   link=r.target==='link';
   if(link){
    $('info').textContent='CONNECTION ONLY · '+r.role+' · '+Math.ceil(r.remaining/60)+' min left';
-   $('file').textContent='Verify MeshRAM-Link.cmd with Get-FileHash';
-   $('digest').textContent='SHA256 8d19555fc91d44a205b59173074b70ebf16c0043d23faab9f2e54764851d2856';
-   $('instructions').textContent='Use your private ticket in MeshRAM-Link.cmd. Compare both session IDs by voice. GOOGLE allows Google STUN to see your IP for NAT discovery. LOCAL skips STUN.';
+   $('file').textContent='Verify MeshRAM-Link-TURN.cmd with Get-FileHash';
+   $('digest').textContent='SHA256 74de1d99bbc4e864e865d5a449458a3719588c7c5c9e89e005b7ce5d64382d84';
+   $('instructions').textContent='Use your private ticket in MeshRAM-Link-TURN.cmd. Compare both session IDs by voice. GOOGLE allows Google STUN to see your IP for NAT discovery. LOCAL skips STUN. Both choose TURN to consent to a Metered relay-only test if configured.';
    $('legend').textContent='Median round trip of five echoes. Results are live for about 25 seconds. No model or inference. End the room when done.';
   }
   $('downloadBox').hidden=!r.approved||!r.ticket;
