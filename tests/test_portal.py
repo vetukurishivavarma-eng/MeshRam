@@ -115,3 +115,26 @@ def test_idle_agents_cannot_extend_room(service,monkeypatch):
     assert service("beat",b).is_success
     monkeypatch.setattr(portal,"clock",lambda:now+331)
     assert service("beat",a).status_code==403
+
+
+def test_connection_only_isolation(service):
+    assert service("create",cap=0,consent=True,target="0.5").status_code==400
+    assert service("create",cap=1024,consent=True,target="link").status_code==400
+    host=service("create",cap=0,consent=True,target="link").json()
+    assert service("join",host["invite"],cap=1024,consent=True).status_code==400
+    guest=service("join",host["invite"],cap=0,consent=True).json()
+    assert service("view",guest["session"]).json()["ticket"] is None
+    service("approve",host["session"],confirm=guest["confirm"])
+    ticket=service("view",guest["session"]).json()["ticket"]
+    token=service("claim",ticket).json()["agent"]
+    assert service("claim",ticket).status_code==403
+    assert service("beat",token,phase="ready",os="Windows",path="direct",tps=10).status_code==400
+    service("close",host["session"])
+    assert service("beat",token).status_code==403
+
+
+def test_link_pressure(monkeypatch):
+    from scripts import link_test as link
+    monkeypatch.setattr(link.psutil,"virtual_memory",lambda:SimpleNamespace(available=511*link.M))
+    with pytest.raises(link.Stop,match="511/512"):
+        link.sample()

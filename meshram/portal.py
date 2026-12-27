@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = json.loads((ROOT / "meshram/targets.json").read_text())
+TARGETS["link"] = {"host":0,"guest":0}
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 rooms = []
 hits = deque()
@@ -79,7 +80,7 @@ def metrics(data):
 
 def device(data):
     cap = data.get("cap")
-    check(data.get("consent") is True and type(cap) is int and 512 <= cap <= 4096, 400)
+    check(data.get("consent") is True and type(cap) is int and (cap == 0 or 512 <= cap <= 4096), 400)
     return {"cap":cap}
 
 
@@ -111,6 +112,7 @@ async def api(action: str, request: Request):
         check(len(rooms) < 6, 429)
         check(data.get("target") in tuple(TARGETS), 400)
         check(device(data)["cap"] >= TARGETS[data["target"]]["host"], 400)
+        check((data["cap"] == 0) == (data["target"] == "link"),400)
         keys = {"host":key(), "join":secrets.token_urlsafe(18)}
         room = dict(keys=keys, leases={"host":now+330}, expiry=now+600, target=data["target"], host=device(data),
                     approved=False, signals={}, seen={}, samples={})
@@ -120,6 +122,7 @@ async def api(action: str, request: Request):
     keys = room["keys"]
     if action == "join" and scope == "join":
         check(device(data)["cap"] >= TARGETS[room["target"]]["guest"], 400)
+        check((data["cap"] == 0) == (room["target"] == "link"),400)
         room["guest"] = device(data)
         room["leases"]["guest"] = now+330
         del keys["join"]
@@ -169,6 +172,9 @@ async def api(action: str, request: Request):
         if not data:
             room["samples"].pop(role,None)
         if data:
+            if room["target"] == "link":
+                check(set(data) == {"phase","path","os","available","rss","disk","peak","rtt"}
+                      and data["phase"] == "connected" and data["path"] == "direct",400)
             room["samples"][role] = metrics(data)
             room["seen"][role] = now
         return {"ok":True}

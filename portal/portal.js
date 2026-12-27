@@ -1,8 +1,13 @@
 'use strict';
 const $=id=>document.getElementById(id);
 let mode='create',session='',secret='',invite='',pin='',last='',timer;
-const sizes={'q4':['Qwen3 4B',2,3,4],'1.5':['Qwen2.5 1.5B',1.5,1.5,2],'0.5':['Qwen2.5 0.5B',1,.75,1]};
+let link=false;
+const sizes={'link':['Link Test',0,0,0],'q4':['Qwen3 4B',2,3,4],'1.5':['Qwen2.5 1.5B',1.5,1.5,2],'0.5':['Qwen2.5 0.5B',1,.75,1]};
 function model(){
+ const only=$('target').value==='link';
+ $('cap').value=only?'0':'2048';
+ $('cap').disabled=only;
+ if(only){$('size').textContent='CONNECTION ONLY · 5 encrypted echoes. No model. Setup needs 704 MiB available RAM and 768 MiB free temporary storage.';return}
  const [,a,b,c]=sizes[$('target').value];
  $('size').textContent='Allow '+a+' GiB on the host and '+b+' GiB on the worker. Link limit '+c+' GiB plus overhead. Estimates only.';
 }
@@ -10,14 +15,14 @@ model(); $('target').onchange=model;
 for(const id of ['join','create']) $(id).onclick=()=>{
  mode=id; $('secret').value=''; $('consent').checked=false; $('targetBox').hidden=id==='join';
  $('guestHint').hidden=id!=='join';
- $('cap').value=id==='join'?'3072':'2048';
+ if(id==='join'){$('cap').disabled=false;$('cap').value='0'}else model();
  $('secretLabel').textContent=id==='create'?'Room creation key':'Private invitation';
  $('submit').textContent=id==='create'?'Create private room →':'Request to join →';
  for(const name of ['join','create']) $(name).setAttribute('aria-pressed',String(name===id));
 };
 async function api(action,body={},token=session){
  const response=await fetch('/api/'+action,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body),redirect:'error',cache:'no-store'});
- if(!response.ok)throw Error(response.status===429?'Busy. Try again in a minute.':'Invalid, expired or closed room. Check key and RAM (4B needs a 3 GiB worker).');
+ if(!response.ok)throw Error(response.status===429?'Busy. Try again in a minute.':'Invalid, expired or closed room. Check invitation and matching mode (both select Connection only for Link Test). Check key and RAM (4B needs a 3 GiB worker).');
  return response.json();
 }
 function randomKey(){
@@ -31,6 +36,7 @@ function card(role,s){
  if(!s)return;
  for(const [k,title,unit] of [['available','Available RAM','GiB'],['allocated','Reserved','GiB'],['rss','Process RAM','GiB'],['peak','Peak sampled','GiB'],['disk','Free storage','GiB'],['layers','Worker layers',''],['mbps','Throughput','Mb/s'],['rtt','Latency','ms'],['baseline','Native baseline','tok/s'],['tps','Generation','tok/s'],['tokens','Generated','tokens'],['match','Matches baseline','']]){
   const label=document.createElement('dt'),v=document.createElement('dd');
+  if(link&&!['available','rss','peak','disk','rtt'].includes(k))continue;
   label.textContent=title;
   v.textContent=s[k]==null?'—':k==='match'?(s[k]?'Yes':'No'): (unit==='GiB'?(s[k]/1073741824).toFixed(2):s[k])+' '+unit;
   dl.append(label,v);
@@ -55,6 +61,14 @@ async function refresh(){
   $('heading').textContent=r.approved?'Room approved':r.joined?'Verify your guest':'Invite a friend';
   if(!host&&!r.approved)$('heading').textContent='Confirm your identity';
   $('info').textContent=name+' · '+r.role+' · '+r.cap/1024+' GiB RAM · '+traffic+' GiB link limit · '+Math.ceil(r.remaining/60)+' min left';
+  link=r.target==='link';
+  if(link){
+   $('info').textContent='CONNECTION ONLY · '+r.role+' · '+Math.ceil(r.remaining/60)+' min left';
+   $('file').textContent='Verify MeshRAM-Link.cmd with Get-FileHash';
+   $('digest').textContent='SHA256 8d19555fc91d44a205b59173074b70ebf16c0043d23faab9f2e54764851d2856';
+   $('instructions').textContent='Use your private ticket in MeshRAM-Link.cmd. Compare both session IDs by voice. GOOGLE allows Google STUN to see your IP for NAT discovery. LOCAL skips STUN.';
+   $('legend').textContent='Median round trip of five echoes. Results are live for about 25 seconds. No model or inference. End the room when done.';
+  }
   $('downloadBox').hidden=!r.approved||!r.ticket;
   $('approval').hidden=!host||!r.joined||r.approved;
   $('handoff').hidden=r.approved?!r.ticket:host&&r.joined;
