@@ -2,14 +2,18 @@
 import re
 import time
 
-URLS = frozenset({
+URLS = frozenset(
+    template.replace("standard.", host)
+    for host in ("standard.", "global.")
+    for template in (
     "turns:standard.relay.metered.ca:443?transport=tcp",
     "turn:standard.relay.metered.ca:443?transport=tcp",
     "turn:standard.relay.metered.ca:443",
     "turn:standard.relay.metered.ca:443?transport=udp",
     "turn:standard.relay.metered.ca:80",
     "turn:standard.relay.metered.ca:80?transport=udp",
-})
+    )
+)
 
 
 def valid(data):

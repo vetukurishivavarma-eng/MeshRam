@@ -45,7 +45,7 @@ def build(link=False):
              'if not exist "%runner%" (echo Install Python 3.12 with the official Python launcher first. & pause & exit /b 1)',
              '"%runner%" -3.12 -I -c "'+command+'" "%~f0"',
              'set "rc=%errorlevel%"','pause','exit /b %rc%',':MESH_PAYLOAD']
-    out = ROOT/("portal/MeshRAM-Link-TURN.cmd" if link else "portal/MeshRAM.cmd")
+    out = ROOT/("portal/MeshRAM-Link-Global.cmd" if link else "portal/MeshRAM.cmd")
     out.write_bytes(("\r\n".join(lines+textwrap.wrap(base64.b64encode(data).decode(),120))+"\r\n").encode())
     print(hashlib.sha256(out.read_bytes()).hexdigest(),out.name)
 

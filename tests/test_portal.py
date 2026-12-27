@@ -140,12 +140,13 @@ def test_link_pressure(monkeypatch):
         link.sample()
 
 
-def test_turn_authorization(service,monkeypatch):
+@pytest.mark.parametrize("region",["standard","global"])
+def test_turn_authorization(service,monkeypatch,region):
     import json
     import time
     monkeypatch.setattr(portal,"turn_owner",None)
     now=int(time.time())
-    config=dict(urls="turns:standard.relay.metered.ca:443?transport=tcp",
+    config=dict(urls=f"turns:{region}.relay.metered.ca:443?transport=tcp",
                 username=secrets.token_hex(12),credential=secrets.token_hex(16),expires_at=now+600)
     def set_config(**kwargs):
         monkeypatch.setenv("MESH_LINK_TURN",json.dumps(config|kwargs))
@@ -180,3 +181,13 @@ def test_turn_authorization(service,monkeypatch):
     assert service("beat",a).status_code==403
     _,other,_=create()
     assert service("turn",other,consent=True).status_code==409
+
+
+def test_metered_exact_urls():
+    from meshram.turn_config import URLS
+    assert len(URLS)==12
+    for url in URLS:
+        assert url.replace("standard.","global.") in URLS
+        assert url.replace("global.","standard.") in URLS
+        assert url.replace(".ca:",".ca.invalid:") not in URLS
+        assert url+"#extra" not in URLS

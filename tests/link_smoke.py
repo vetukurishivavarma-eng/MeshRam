@@ -76,7 +76,7 @@ try:
             expect(page.locator("#codeLabel")).to_have_text("Your one-use agent ticket",timeout=10000)
         import hashlib
         from pathlib import Path
-        digest=hashlib.sha256(Path("portal/MeshRAM-Link-TURN.cmd").read_bytes()).hexdigest()
+        digest=hashlib.sha256(Path("portal/MeshRAM-Link-Global.cmd").read_bytes()).hexdigest()
         expect(guest.locator("#digest")).to_contain_text(digest)
         assert httpx.get(url+"/assets/MeshRAM.cmd",trust_env=False).status_code==404
         a=agent(host.input_value("#code"))
